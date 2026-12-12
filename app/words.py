@@ -1,0 +1,48 @@
+"""Shared text handling for Hindi in Devanagari or Roman letters."""
+import re
+import unicodedata
+
+DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
+def normalise(text: str) -> str:
+    text = unicodedata.normalize("NFD", text.lower()).replace("\u093c", "")
+    return unicodedata.normalize("NFC", text).replace("ँ", "ं").translate(DIGITS)
+
+
+def clauses(text: str) -> list[list[str]]:
+    """Split into clauses of words. 'but' starts a new clause."""
+    out = []
+    for part in re.split(r"[,.;!?।|\n]+", normalise(text)):
+        words, current = re.findall(r"[\w\u0900-\u097f]+", part), []
+        for w in words:
+            if w in {"lekin", "magar", "but", "लेकिन", "मगर", "पर"}:
+                out.append(current)
+                current = []
+            else:
+                current.append(w)
+        out.append(current)
+    return [c for c in out if c]
+
+
+def words(text: str) -> list[str]:
+    return [w for c in clauses(text) for w in c]
+
+
+def wordset(text: str) -> set[str]:
+    return set(normalise(text).split())
+
+
+NO = wordset("nahi nahin nai nhi na no nope नहीं नही ना न galat गलत mat मत")
+YES = wordset("haan han haa ha yes हां हा sahi सही theek thik ठीक bilkul बिल्कुल ok okay ji जी")
+SURGERY = wordset("operation opration surgery ऑपरेशन आपरेशन सर्जरी motiyabind motiabind मोतियाबिंद cataract")
+
+
+def yes_no(text: str) -> str | None:
+    found = set(words(text))
+    no, yes = found & NO, found & (YES - wordset("ji जी"))
+    if no and yes:
+        return None
+    if no:
+        return "no"
+    return "yes" if yes or found & wordset("ji जी") else None
