@@ -1,0 +1,415 @@
+"""One phone call. Plain code decides every step; the model only labels sentences."""
+import logging
+from datetime import date, datetime, time, timedelta
+from uuid import uuid4
+
+from . import playbooks, prescriptions, safety
+from .calendar import SlotTaken
+from .config import CALLBACK_MINUTES, IST, POST_SURGERY_DAYS
+from .speech import say_date, say_slot
+from .tools import Tools
+from .understanding import Understanding
+from .words import SURGERY, normalise, words, wordset
+
+SCREEN_Q = "क्या अभी आपकी आँख में कोई तकलीफ़ है?"
+MENU_Q = "बताइए, मैं क्या मदद कर सकती हूँ?"
+MORE_Q = "क्या और कुछ मदद चाहिए?"
+VERIFY_Q = "पहचान के लिए अपने गाँव का नाम या जन्म का साल बताइए।"
+BOOK_Q = "क्या मैं अपॉइंटमेंट देख दूँ?"
+NAME_Q = "मरीज़ का पूरा नाम बताइए।"
+SURGERY_Q = "क्या पिछले कुछ महीनों में आपकी आँख का ऑपरेशन हुआ है?"
+BYE = "धन्यवाद। नमस्ते।"
+NAME_FILLER = wordset("mera meri naam name hai ji main hoon hun patient ka मेरा मेरी नाम है जी मैं हूं मरीज का")
+
+
+class Call:
+    def __init__(self, tools: Tools, understand, phone: str, outbound: dict | None = None):
+        self.id, self.tools, self.db = uuid4().hex[:12], tools, tools.db
+        self.understand, self.phone, self.outbound = understand, phone, outbound
+        self.state, self.ended, self.failures = "screen", False, 0
+        self.patient = None         # set only after number + spoken detail match
+        self.booking_for = None     # patient an outgoing call reached; no record access
+        self.verify_failures, self.after_verify = 0, None
+        self.wanted: Understanding | None = None
+        self.kind, self.slots, self.slot, self.name = "OPD", [], None, None
+        self.symptom_words, self.symptom_seen = "", False
+        self.last_reply = ""
+        self.db.run("INSERT INTO call_log (id,direction,phone,started_at) VALUES (?,?,?,?)",
+                    self.id, "out" if outbound else "in", phone, tools.clock().isoformat())
+
+    # ---- entry points
+
+    def start(self) -> str:
+        if not self.db.flag("agent_on"):
+            return self._say(self._switched_off())
+        if self.outbound:
+            self.booking_for = self.db.one("SELECT * FROM patients WHERE id=?",
+                                           self.outbound["patient_id"])
+            self.state = "right_person"
+            return self._say("नमस्ते, मैं प्रकाश आई केयर की कंप्यूटर सहायक बोल रही हूँ। "
+                             f"क्या मेरी बात {self.booking_for['name']} जी से हो रही है?")
+        return self._say("नमस्ते, प्रकाश आई केयर। मैं अस्पताल की कंप्यूटर सहायक हूँ। "
+                         f"यह कॉल रिकॉर्ड होती है। {SCREEN_Q}")
+
+    async def hear(self, text: str) -> str:
+        if self.ended:
+            return self.last_reply
+        text = text.strip()[:500]
+        self.db.append(self.id, "transcript", {"who": "caller", "text": text})
+        try:
+            reply = await self._reply(text)
+        except Exception as error:
+            if not isinstance(error, playbooks.NotApproved):
+                logging.exception("call %s failed", self.id)
+            reply = self._handover("agent problem", f"Agent could not continue. Caller said: {text}")
+        return self._say(reply)
+
+    # ---- order of checks: off switch, safety, person, then the current step
+
+    async def _reply(self, text):
+        if not self.db.flag("agent_on"):
+            return self._switched_off()
+        level = safety.screen(text)
+        if level == "red_flag":     # does not wait for the model
+            return self._red_flag(text)
+        u = await self.understand(text, self.state, self.tools.clock().date())
+        if u.symptom == "red_flag":
+            return self._red_flag(text)
+        if self.state == "ask_surgery":
+            return self._ask_surgery(text, u)
+        if self.state == "symptom_detail" and u.answer != "no":
+            return self._symptom(text)
+        if (level or u.symptom) and not self.symptom_seen:
+            return self._symptom(text)
+        if u.intent == "person":
+            return self._handover("asked for a person", f"Caller asked for a person: {text}")
+        if u.intent == "medicine_question":
+            return self._handover("medicine question", f"Question about medicine: {text}")
+        if u.intent == "stop_calls":
+            self.db.run("UPDATE patients SET do_not_call=1 WHERE phone=?", self.phone)
+            return self._end("do_not_call", f"ठीक है, अब अस्पताल से ऐसी कॉल नहीं आएगी। {BYE}")
+        if u.intent == "repeat":
+            return self.last_reply
+        reply = getattr(self, f"_{self.state}")(text, u)
+        if reply is None:
+            self.failures += 1
+            if self.failures >= 2:
+                return self._handover("not understood", f"Not understood twice. Last words: {text}")
+            question = self.last_reply.removeprefix("माफ़ कीजिए, समझ नहीं आया। ")
+            return f"माफ़ कीजिए, समझ नहीं आया। {question}"
+        self.failures = 0
+        return reply
+
+    # ---- symptoms
+
+    def _red_flag(self, text):
+        return self._handover("red flag", f"Possible red flag: {text}", "urgent", "red_flag_handover")
+
+    def _symptom(self, text):
+        self.symptom_words = text
+        if set(words(text)) & SURGERY:
+            return self._post_surgery(text)
+        since = (self.tools.clock().date() - timedelta(days=POST_SURGERY_DAYS)).isoformat()
+        if self.db.one("SELECT 1 FROM visits v JOIN patients p ON p.id=v.patient_id WHERE"
+                       " p.phone=? AND v.type='surgery' AND v.date>=?", self.phone, since):
+            # General wording: the caller has not been verified.
+            return self._handover("symptom after surgery", "Number matches a recent surgery patient."
+                                  f" Symptom: {text}", "urgent", "red_flag_handover")
+        self.state = "ask_surgery"
+        return SURGERY_Q
+
+    def _post_surgery(self, text):
+        return self._handover("symptom after surgery", f"Symptom after surgery: {text}",
+                              "urgent", "post_surgery_handover")
+
+    def _ask_surgery(self, text, u):
+        if u.answer != "no":    # yes, or unclear: be safe
+            return self._post_surgery(f"{self.symptom_words} / {text}")
+        nudge = playbooks.get(self.db, "consultation_nudge", self.id)
+        self.tools.handover(self.id, self.phone, "symptom",
+                            f"Symptom, no recent surgery: {self.symptom_words}", transfer=False)
+        self.symptom_seen, self.state, self.kind = True, "offer_booking", "OPD"
+        self.wanted = None
+        return f"{nudge} {BOOK_Q}"
+
+    def _symptom_detail(self, text, u):
+        return self._menu_again()
+
+    # ---- steps. Each returns the reply, or None if the answer was not understood.
+
+    def _screen(self, text, u):
+        if u.answer == "no":
+            wanted, self.wanted = (u if u.intent not in ("unknown", "goodbye") else self.wanted), None
+            if self.outbound and self.db.one("SELECT 1 FROM outbound_calls WHERE id=? AND"
+                                             " status='calling'", self.outbound["id"]):
+                self.state = "offer_booking"
+                why = ("आपकी आँख की जाँच का दिन निकल गया है।" if self.outbound["reason"] == "follow_up"
+                       else "आपकी आँख की नियमित जाँच का समय हो गया है।")
+                return f"{why} {BOOK_Q}"
+            if wanted:
+                return self._route(wanted)
+            return self._menu_again()
+        if u.intent not in ("unknown", "goodbye") and not self.wanted:
+            self.wanted = u
+            return f"ज़रूर। पहले बताइए, {SCREEN_Q}"
+        if u.answer == "yes":
+            if self.symptom_seen:
+                self.state = "offer_booking"
+                return BOOK_Q
+            self.state = "symptom_detail"
+            return "क्या तकलीफ़ है, बताइए।"
+        return None
+
+    def _menu_again(self):
+        self.state = "menu"
+        return MENU_Q
+
+    def _menu(self, text, u):
+        if u.intent == "goodbye" or (u.answer == "no" and u.intent == "unknown"):
+            return self._end("completed", BYE)
+        if u.intent == "unknown":
+            return MENU_Q if u.answer == "yes" else None
+        return self._route(u)
+
+    def _route(self, u):
+        self._log_intent(u.intent)
+        if u.intent == "opd":
+            self.kind = "OPD"
+            return self._offer(u)
+        if self.patient:
+            return getattr(self, f"_do_{u.intent}")(u)
+        if self.verify_failures >= 2:
+            return self._unverified(u.intent)
+        self.after_verify, self.state = u, "verify"
+        return VERIFY_Q
+
+    def _verify(self, text, u):
+        self._log_tool("verify_caller")
+        self.patient = self.tools.verify_caller(self.phone, normalise(text))
+        if self.patient:
+            self.db.run("UPDATE call_log SET patient_id=? WHERE id=?", self.patient["id"], self.id)
+            return getattr(self, f"_do_{self.after_verify.intent}")(self.after_verify)
+        self.verify_failures += 1
+        if self.verify_failures >= 2:
+            return self._unverified(self.after_verify.intent)
+        return f"माफ़ कीजिए, यह जानकारी नहीं मिली। {VERIFY_Q}"
+
+    def _unverified(self, intent):
+        if intent == "surgery":
+            return self._consult_first()
+        self.kind, self.state = "OPD", "offer_booking"
+        return f"पहचान पक्की नहीं हुई, इसलिए मैं रिकॉर्ड की जानकारी नहीं दे सकती। {BOOK_Q}"
+
+    def _do_surgery(self, u):
+        if not self.patient["surgery_advised"]:
+            return self._consult_first()
+        self.kind = "Cataract"
+        return self._offer(u)
+
+    def _consult_first(self):
+        self.kind, self.state = "OPD", "offer_booking"
+        return f"{playbooks.get(self.db, 'surgery_needs_consultation', self.id)} {BOOK_Q}"
+
+    def _do_follow_up(self, u):
+        self._log_tool("get_followup")
+        due, today = self.tools.get_followup(self.patient["id"]), self.tools.clock().date()
+        booked = self.db.one("SELECT * FROM appointments WHERE patient_id=? AND status='booked' AND"
+                             " type='OPD' AND start>=? ORDER BY start LIMIT 1", self.patient["id"],
+                             self.tools.clock().isoformat())
+        if booked:
+            self.state = "menu"
+            return f"आपका अपॉइंटमेंट {say_slot(datetime.fromisoformat(booked['start']))} का है। {MORE_Q}"
+        self.kind, self.state = "OPD", "offer_booking"
+        if not due:
+            return f"आपकी अगली जाँच की तारीख़ दर्ज नहीं है। {BOOK_Q}"
+        day = date.fromisoformat(due["due_date"])
+        if day >= today:
+            self.wanted = Understanding(date=day.isoformat())
+            return f"आपकी अगली जाँच {say_date(day)} को होनी है। {BOOK_Q}"
+        return f"आपकी जाँच {say_date(day)} को होनी थी। {BOOK_Q}"
+
+    def _do_prescription(self, u):
+        self._log_tool("get_prescription")
+        found = self.tools.get_prescription(self.patient["id"])
+        if not found:
+            return self._handover("prescription not ready", "Caller wants a prescription explained;"
+                                  " there is no approved scan.")
+        self.state, self.wanted = "screen", None
+        return f"{prescriptions.explain(found)} {SCREEN_Q}"
+
+    def _offer_booking(self, text, u):
+        if u.answer == "no" and not (u.date or u.part or u.hour):
+            if self.outbound:
+                self._outbound_status("declined")
+            if self.symptom_seen:
+                return self._end("callback", "ठीक है। मैंने अस्पताल को बता दिया है, "
+                                 f"वहाँ से आपको कॉल आएगी। {BYE}")
+            self.state = "menu"
+            return f"ठीक है। {MORE_Q}"
+        if u.answer == "yes" or u.date or u.part or u.hour or u.intent == "opd":
+            if not (u.date or u.part or u.hour) and self.wanted:
+                u, self.wanted = self.wanted, None
+            return self._offer(u)
+        return self._route(u) if u.intent not in ("unknown", "goodbye") else None
+
+    def _offer(self, u):
+        self._log_tool("get_availability")
+        self.state, prefix, fits = "choose", "", []
+        if u.date or u.part or u.hour:
+            after = datetime.combine(date.fromisoformat(u.date), time(), IST) if u.date else None
+            fits = self.tools.get_availability(
+                self.kind, after, after + timedelta(days=1) if after else None, limit=2000)
+            if u.part:
+                fits = [s for s in fits if (s.hour < 13) == (u.part == "morning")]
+            if u.hour:
+                fits = [s for s in fits if s.hour == u.hour]
+            if not fits:
+                prefix = "उस समय जगह ख़ाली नहीं है। "
+                fits = self.tools.get_availability(self.kind, after)
+        self.slots = (fits or self.tools.get_availability(self.kind))[:3]
+        if not self.slots:
+            return self._handover("no free slots", f"No free {self.kind} slots to offer.")
+        what = "ऑपरेशन" if self.kind == "Cataract" else "डॉक्टर से मिलने"
+        if len(self.slots) == 1:
+            return f"{prefix}{what} का समय {say_slot(self.slots[0])} ख़ाली है। क्या यह ठीक है?"
+        listed = "; ".join(f"{n}, {say_slot(s)}" for n, s in
+                           zip(("पहला", "दूसरा", "तीसरा"), self.slots))
+        return f"{prefix}{what} के लिए ये समय ख़ाली हैं। {listed}। कौन सा ठीक रहेगा?"
+
+    def _choose(self, text, u):
+        if u.date or u.hour or u.part:
+            fits = [s for s in self.slots if (not u.date or s.date().isoformat() == u.date)
+                    and (not u.hour or s.hour == u.hour)
+                    and (not u.part or (s.hour < 13) == (u.part == "morning"))]
+            if u.choice and u.choice <= len(self.slots) and self.slots[u.choice - 1] in fits:
+                return self._chosen(self.slots[u.choice - 1])
+            return self._chosen(fits[0]) if len(fits) == 1 and u.answer != "no" else self._offer(u)
+        if u.choice and u.choice <= len(self.slots):
+            return self._chosen(self.slots[u.choice - 1])
+        if u.answer == "no" or "din" in words(text) or "दिन" in words(text):
+            return "ठीक है। आपको कौन सा दिन या समय चाहिए?"
+        if u.answer == "yes" and len(self.slots) == 1:
+            return self._chosen(self.slots[0])
+        return None
+
+    def _chosen(self, slot):
+        self.slot = slot
+        person = self.patient or self.booking_for
+        self.name = person["name"] if person else self.name
+        return self._read_back() if self.name else self._ask("name", NAME_Q)
+
+    def _ask(self, state, question):
+        self.state = state
+        return question
+
+    def _name(self, text, u):
+        kept = [w for w in text.replace("।", " ").replace(".", " ").split()
+                if normalise(w) not in NAME_FILLER]
+        if not 1 <= len(kept) <= 5 or any(c.isdigit() for c in text) or u.intent != "unknown":
+            return None
+        self.name = " ".join(kept)
+        return self._read_back()
+
+    def _read_back(self):
+        self.state = "confirm"
+        what = "मोतियाबिंद ऑपरेशन" if self.kind == "Cataract" else "डॉक्टर से मिलने का समय"
+        return f"{self.name} जी, {what}: {say_slot(self.slot)}। सही है?"
+
+    def _confirm(self, text, u):
+        if u.date or u.hour or u.part:
+            same = ((not u.date or u.date == self.slot.date().isoformat())
+                    and (not u.hour or u.hour == self.slot.hour)
+                    and (not u.part or (self.slot.hour < 13) == (u.part == "morning")))
+            if not same or u.answer == "no":
+                return self._offer(u)
+        if u.answer == "no":
+            if set(words(text)) & wordset("naam name नाम") and not self.patient:
+                self.name = None
+                return self._ask("name", NAME_Q)
+            return self._ask("choose", "ठीक है, बुक नहीं किया। आपको कौन सा दिन या समय चाहिए?")
+        if u.answer != "yes":
+            return None
+        person = self.patient or self.booking_for
+        self._log_tool("book_appointment")
+        try:
+            self.tools.book(self.kind, self.slot, self.name, self.phone, person and person["id"])
+        except SlotTaken:
+            return f"माफ़ कीजिए, वह समय अभी भर गया। {self._offer(Understanding())}"
+        self.db.run("UPDATE call_log SET outcome='booked' WHERE id=?", self.id)
+        if self.outbound:
+            self._outbound_status("booked")
+        extra = ""
+        if self.kind == "Cataract":
+            self.patient["surgery_advised"] = 0
+        elif self.patient and self.db.one("SELECT 1 FROM visits WHERE patient_id=? AND"
+                                          " type='surgery'", self.patient["id"]):
+            extra = playbooks.get(self.db, "post_cataract_follow_up", self.id) + " "
+        self.state = "menu"
+        return f"बुक हो गया: {say_slot(self.slot)}। {extra}{MORE_Q}"
+
+    def _right_person(self, text, u):
+        if u.answer == "yes":
+            self.state = "screen"
+            return SCREEN_Q
+        if u.answer == "no":
+            return self._end("wrong_person", f"माफ़ कीजिए, हम बाद में कॉल करेंगे। {BYE}")
+        return None
+
+    # ---- ending and logging
+
+    def _handover(self, reason, summary, urgency="normal", topic=None):
+        """Never fails for lack of approved wording: reaching a person matters more."""
+        said = ""
+        if topic:
+            try:
+                said = playbooks.get(self.db, topic, self.id) + " "
+            except playbooks.NotApproved:
+                pass
+        who = self.patient or self.booking_for
+        self._log_tool("handover")
+        live = self.tools.handover(self.id, self.phone, reason,
+                                   f"{who['name']}: {summary}" if who else summary, urgency)
+        if self.outbound:
+            self._outbound_status("handed_over", only_open=True)
+        if live:
+            return self._end("transferred", f"{said}मैं अभी आपको अस्पताल के व्यक्ति से जोड़ रही हूँ।")
+        return self._end("callback", f"{said}अभी सब व्यस्त हैं। अस्पताल से {CALLBACK_MINUTES} मिनट में "
+                                     "आपको कॉल आएगी।")
+
+    def _switched_off(self):
+        self._log_tool("handover")
+        self.tools.handover(self.id, self.phone, "agent switched off", "Call sent straight through.",
+                            force=True)
+        if self.outbound:
+            self._outbound_status("handed_over", only_open=True)
+        return self._end("transferred", "मैं अभी आपको अस्पताल के व्यक्ति से जोड़ रही हूँ।")
+
+    def _end(self, outcome, reply):
+        self.ended = True
+        keep_booked = outcome == "completed"
+        self.db.run("UPDATE call_log SET outcome=? WHERE id=?" +
+                    (" AND outcome!='booked'" if keep_booked else ""), outcome, self.id)
+        if self.outbound and outcome in ("wrong_person", "do_not_call"):
+            self._outbound_status("retry" if outcome == "wrong_person" else "do_not_call")
+        return reply
+
+    def hang_up(self):
+        if not self.ended:
+            self._end("completed" if self.state == "menu" else "dropped", self.last_reply)
+            if self.outbound:
+                self._outbound_status("retry", only_open=True)
+
+    def _outbound_status(self, status, only_open=False):
+        self.db.run("UPDATE outbound_calls SET status=? WHERE id=?" +
+                    (" AND status='calling'" if only_open else ""), status, self.outbound["id"])
+
+    def _say(self, reply):
+        self.last_reply = reply
+        self.db.append(self.id, "transcript", {"who": "agent", "text": reply})
+        return reply
+
+    def _log_tool(self, name):
+        self.db.append(self.id, "tools", name)
+
+    def _log_intent(self, intent):
+        self.db.run("UPDATE call_log SET intent=COALESCE(intent, ?) WHERE id=?", intent, self.id)

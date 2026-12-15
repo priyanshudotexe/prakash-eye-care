@@ -56,9 +56,10 @@ class Tools:
                           " ORDER BY scanned_at DESC, id DESC LIMIT 1", patient_id)
         return row if row and row["status"] == "approved" else None
 
-    def handover(self, call_id, phone, reason, summary, urgency="normal", transfer=True) -> bool:
+    def handover(self, call_id, phone, reason, summary, urgency="normal", transfer=True,
+                 force=False) -> bool:
         """Returns True if the operator is free and the call is forwarded now."""
-        live = transfer and self.db.flag("operator_free")
+        live = force or (transfer and self.db.flag("operator_free"))
         self.db.run("INSERT INTO handovers (call_id,phone,reason,summary,urgency,live,created_at)"
                     " VALUES (?,?,?,?,?,?,?)", call_id, phone, reason, summary, urgency,
                     int(live), self.clock().isoformat())

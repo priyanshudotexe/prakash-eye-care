@@ -1,0 +1,24 @@
+"""Dates and times as an elderly Hindi speaker would say them."""
+from datetime import date, datetime
+
+DAYS = ["सोमवार", "मंगलवार", "बुधवार", "गुरुवार", "शुक्रवार", "शनिवार", "रविवार"]
+MONTHS = ["जनवरी", "फ़रवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई", "अगस्त",
+          "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर"]
+
+
+def say_date(d: date) -> str:
+    return f"{DAYS[d.weekday()]}, {d.day} {MONTHS[d.month - 1]}"
+
+
+def say_time(t: datetime) -> str:
+    part = "सुबह" if t.hour < 12 else "दोपहर" if t.hour < 16 else "शाम"
+    hour = t.hour if t.hour <= 12 else t.hour - 12
+    clock = {0: f"{hour} बजे", 30: f"साढ़े {hour} बजे"}.get(
+        t.minute, f"{hour} बजकर {t.minute} मिनट")
+    if t.minute == 30 and hour in (1, 2):
+        clock = {1: "डेढ़ बजे", 2: "ढाई बजे"}[hour]
+    return f"{part} {clock}"
+
+
+def say_slot(t: datetime) -> str:
+    return f"{say_date(t.date())}, {say_time(t)}"
