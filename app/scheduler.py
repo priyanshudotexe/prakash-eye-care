@@ -60,7 +60,7 @@ def claim(db: Database, outbound_id: int, now: datetime) -> tuple[dict | None, s
         return None, "The agent is switched off."
     if not row["consent"] or row["do_not_call"]:
         return None, "This patient has not agreed to calls."
-    if not CALL_HOURS[0] <= now.hour < CALL_HOURS[1]:
+    if not db.flag("any_hour") and not CALL_HOURS[0] <= now.hour < CALL_HOURS[1]:
         return None, f"Calls are made only from {CALL_HOURS[0]}:00 to {CALL_HOURS[1]}:00."
     if row["attempts"] >= MAX_ATTEMPTS:
         return None, "This patient has already been tried the maximum number of times."

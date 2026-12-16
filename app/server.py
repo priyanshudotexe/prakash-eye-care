@@ -1,0 +1,203 @@
+"""Demo web server. No login, so it must only listen on this computer."""
+import asyncio
+import json
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import prescriptions, scheduler
+from .calendar import MockGoogleCalendar
+from .config import now_ist
+from .conversation import Call
+from .db import Database
+from .seed import seed
+from .tools import Tools
+from .understanding import Understander
+
+STATIC = Path(__file__).parent / "static"
+
+
+class NewCall(BaseModel):
+    phone: str = Field(pattern=r"^\d{4,15}$")
+
+
+class Say(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+
+
+class Switch(BaseModel):
+    on: bool
+
+
+class Scan(BaseModel):
+    patient_id: int
+    document: str = Field(min_length=1, max_length=5000)
+
+
+class Item(BaseModel):
+    medicine: str
+    eye: str | None = None
+    drops: int | None = None
+    times_per_day: int | None = None
+    days: int | None = None
+
+
+class Approval(BaseModel):
+    items: list[Item]
+
+
+def create_app(db_path=None, clock=now_ist) -> FastAPI:
+    db = Database(db_path or os.environ.get("DB_PATH", "demo.db"))
+    fresh = not db.one("SELECT 1 FROM patients")
+    seed(db, clock())
+    if fresh:
+        db.set_flag("any_hour", True)   # so the demo works in the evening
+    db.run("UPDATE outbound_calls SET status='retry' WHERE status='calling'")
+    db.run("UPDATE call_log SET outcome='dropped' WHERE outcome='in_progress'")
+    tools, understand = Tools(db, MockGoogleCalendar(db), clock), Understander()
+    calls: dict[str, Call] = {}
+    locks: dict[str, asyncio.Lock] = {}
+
+    async def every_hour():
+        while True:
+            scheduler.run_due_jobs(db, clock())
+            await asyncio.sleep(3600)
+
+    @asynccontextmanager
+    async def lifespan(_):
+        task = asyncio.create_task(every_hour())
+        yield
+        task.cancel()
+
+    app = FastAPI(title="Prakash Eye Care demo", lifespan=lifespan)
+
+    def begin(phone, outbound=None):
+        call = Call(tools, understand, phone, outbound)
+        calls[call.id], locks[call.id] = call, asyncio.Lock()
+        return view(call, call.start())
+
+    def view(call, reply):
+        row = db.one("SELECT * FROM call_log WHERE id=?", call.id)
+        if call.ended:
+            calls.pop(call.id, None)
+            locks.pop(call.id, None)
+        return {"id": call.id, "phone": call.phone, "reply": reply, "ended": call.ended, "outcome": row["outcome"],
+                "tools": json.loads(row["tools"]), "playbooks": json.loads(row["playbooks"])}
+
+    def find(call_id):
+        if call_id not in calls:
+            raise HTTPException(404, "This call has ended.")
+        return calls[call_id]
+
+    # ---- calls
+
+    @app.post("/api/calls")
+    async def new_call(body: NewCall):
+        return begin(body.phone)
+
+    @app.post("/api/calls/{call_id}/say")
+    async def say(call_id: str, body: Say):
+        call = find(call_id)
+        async with locks[call_id]:
+            return view(call, await call.hear(body.text))
+
+    @app.post("/api/calls/{call_id}/hangup")
+    async def hang_up(call_id: str):
+        call = find(call_id)
+        call.hang_up()
+        return view(call, "")
+
+    @app.post("/api/outbound/{outbound_id}/dial")
+    async def dial(outbound_id: int):
+        row, why = scheduler.claim(db, outbound_id, clock())
+        if not row:
+            raise HTTPException(409, why)
+        return begin(row["phone"], row)
+
+    # ---- staff
+
+    @app.get("/api/demo-patients")
+    async def demo_patients():
+        return db.all("SELECT id,name,phone,village,birth_year,surgery_advised,"
+                      "glaucoma_listed FROM patients ORDER BY id")
+
+    @app.get("/api/staff")
+    async def staff():
+        now = clock().isoformat()
+        scans = db.all("SELECT r.*, p.name FROM prescriptions r JOIN patients p ON p.id=r.patient_id"
+                       " ORDER BY r.id DESC LIMIT 20")
+        for s in scans:
+            s["items"] = json.loads(s["items"])
+        log = db.all("SELECT * FROM call_log ORDER BY started_at DESC, rowid DESC LIMIT 20")
+        for c in log:
+            for column in ("tools", "playbooks", "transcript"):
+                c[column] = json.loads(c[column])
+        return {
+            "switches": {k: db.flag(k) for k in ("agent_on", "operator_free", "any_hour")},
+            "handovers": db.all("SELECT * FROM handovers WHERE resolved=0"
+                                " ORDER BY urgency='urgent' DESC, id DESC"),
+            "appointments": db.all("SELECT * FROM appointments WHERE start>=? ORDER BY start", now),
+            "outbound": db.all("SELECT o.*, p.name, p.phone FROM outbound_calls o JOIN patients p"
+                               " ON p.id=o.patient_id ORDER BY o.id"),
+            "prescriptions": scans, "calls": log, "sample": prescriptions.SAMPLE,
+            "patients": await demo_patients(),
+            "playbooks": db.all("SELECT * FROM playbooks ORDER BY topic, version DESC"),
+        }
+
+    @app.post("/api/switches/{key}")
+    async def switch(key: Literal["agent_on", "operator_free", "any_hour"], body: Switch):
+        db.set_flag(key, body.on)
+        return {"ok": True}
+
+    @app.post("/api/handovers/{handover_id}/resolve")
+    async def resolve(handover_id: int):
+        db.run("UPDATE handovers SET resolved=1 WHERE id=?", handover_id)
+        return {"ok": True}
+
+    @app.post("/api/jobs/run")
+    async def run_jobs():
+        return {"follow_ups": scheduler.queue_missed_follow_ups(db, clock()),
+                "glaucoma": scheduler.queue_glaucoma_checks(db, clock())}
+
+    @app.post("/api/patients/{patient_id}/advise-surgery")
+    async def advise(patient_id: int, body: Switch):
+        db.run("UPDATE patients SET surgery_advised=? WHERE id=?", int(body.on), patient_id)
+        return {"ok": True}
+
+    @app.post("/api/prescriptions")
+    async def scan(body: Scan):
+        if not db.one("SELECT 1 FROM patients WHERE id=?", body.patient_id):
+            raise HTTPException(404, "No such patient.")
+        return {"id": prescriptions.add_scan(db, body.patient_id, body.document, clock())}
+
+    @app.post("/api/prescriptions/{scan_id}/approve")
+    async def approve(scan_id: int, body: Approval):
+        found = prescriptions.approve(db, scan_id, [i.model_dump() for i in body.items],
+                                      "Demo staff", clock())
+        if found:
+            raise HTTPException(422, ". ".join(found))
+        return {"ok": True}
+
+    @app.post("/api/prescriptions/{scan_id}/reject")
+    async def reject(scan_id: int):
+        db.run("UPDATE prescriptions SET status='rejected' WHERE id=?", scan_id)
+        return {"ok": True}
+
+    # ---- pages
+
+    @app.get("/")
+    async def call_page():
+        return FileResponse(STATIC / "call.html")
+
+    @app.get("/staff")
+    async def staff_page():
+        return FileResponse(STATIC / "staff.html")
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    return app

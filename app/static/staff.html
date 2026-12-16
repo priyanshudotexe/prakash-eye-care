@@ -1,0 +1,16 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Staff page - Prakash Eye Care demo</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/static/style.css">
+<header><strong>Prakash Eye Care</strong><a href="/">Call</a><a href="/staff" aria-current="page">Staff</a>
+<span class="note">Demo. Made-up patients, no real calls, medical wording not approved by a doctor.</span></header>
+<main><p id="problem" role="alert"></p>
+<section><div class="row" id="switches"></div></section>
+<div class="half"><section><h2>Needs a person</h2><div id="handovers"></div></section>
+<section><h2>Upcoming appointments</h2><div id="appointments"></div></section></div>
+<section><div class="row"><h2>Calls to make</h2><button id="jobs">Check for patients due now</button><span id="found" class="soft"></span></div><div id="outbound"></div></section>
+<section><h2>Prescriptions</h2><p class="soft">The scanner is mocked: paste typed text instead. Check every value against the paper before approving.</p>
+<div class="row" style="margin-bottom:8px"><label>Patient <select id="patient"></select></label><button id="scan" class="main">Read prescription</button></div>
+<textarea id="document" aria-label="Prescription text"></textarea><div id="scans"></div></section>
+<div class="half"><section><h2>Patients</h2><div id="patients"></div></section>
+<section><h2>Approved wording</h2><div id="playbooks"></div></section></div>
+<section><h2>Recent calls</h2><div id="calls"></div></section>
+</main><script type="module" src="/static/staff.js"></script></html>

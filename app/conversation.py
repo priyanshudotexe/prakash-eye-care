@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from . import playbooks, prescriptions, safety
 from .calendar import SlotTaken
-from .config import CALLBACK_MINUTES, IST, POST_SURGERY_DAYS
+from .config import CALLBACK_MINUTES, IST, MAX_ATTEMPTS, POST_SURGERY_DAYS
 from .speech import say_date, say_slot
 from .tools import Tools
 from .understanding import Understanding
@@ -400,6 +400,8 @@ class Call:
                 self._outbound_status("retry", only_open=True)
 
     def _outbound_status(self, status, only_open=False):
+        if status == "retry" and self.outbound["attempts"] + 1 >= MAX_ATTEMPTS:
+            status = "gave_up"      # the row was read before this attempt was counted
         self.db.run("UPDATE outbound_calls SET status=? WHERE id=?" +
                     (" AND status='calling'" if only_open else ""), status, self.outbound["id"])
 

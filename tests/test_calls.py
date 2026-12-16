@@ -238,3 +238,12 @@ def test_outgoing_call_does_not_unlock_records(tools, db):
     row, _ = dial(db, 4)
     _, r = talk(tools, row["phone"], "haan", "nahi", "nahi", "mera parcha samjhao", outbound=row)
     assert "Moxi" not in r[-1] and "गाँव" in r[-1]
+
+
+def test_gives_up_after_three_attempts(tools, db):
+    for expected in ("retry", "retry", "gave_up"):
+        row, _ = dial(db, 1)
+        call, _ = talk(tools, row["phone"], outbound=row)
+        call.hang_up()
+        assert status(db, 1) == expected
+    assert dial(db, 1)[0] is None

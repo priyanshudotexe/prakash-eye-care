@@ -1,0 +1,16 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Call page - Prakash Eye Care demo</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/static/style.css">
+<header><strong>Prakash Eye Care</strong><a href="/" aria-current="page">Call</a><a href="/staff">Staff</a>
+<span class="note">Demo. Made-up patients, no real calls, medical wording not approved by a doctor.</span></header>
+<main class="call">
+<section><h1 id="title">Call the hospital</h1>
+<div class="row"><label>Calling from <select id="phone"></select></label>
+<button class="main" id="start">Start call</button><button id="hang" disabled>Hang up</button>
+<label><input type="checkbox" id="aloud"> Read replies aloud</label></div>
+<p id="problem" role="alert"></p><div id="talk" aria-live="polite"></div>
+<form class="row" id="form"><input id="say" lang="hi" autocomplete="off" maxlength="500" aria-label="What the caller says" placeholder="Type in Hindi or Roman letters" disabled>
+<button class="main" id="send" disabled>Say</button></form>
+<div class="row chips" id="chips" style="margin-top:12px"></div></section>
+<div style="display:grid;gap:20px;align-content:start"><section><h2>Who you are playing</h2><div id="who"></div></section>
+<section><h2>What the agent did</h2><div id="did" class="soft">Tools and approved wording used in the call appear here.</div></section></div>
+</main><script type="module" src="/static/call.js"></script></html>

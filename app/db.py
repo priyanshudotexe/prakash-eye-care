@@ -71,8 +71,9 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
-        for key in ("agent_on", "operator_free"):
-            self.run("INSERT OR IGNORE INTO settings VALUES (?, '1')", key)
+        for key in ("agent_on", "operator_free", "any_hour"):
+            self.run("INSERT OR IGNORE INTO settings VALUES (?, ?)", key,
+                     "0" if key == "any_hour" else "1")
 
     def run(self, sql, *args) -> int:
         return self.conn.execute(sql, args).lastrowid
