@@ -64,6 +64,21 @@ class Call:
             reply = self._handover("agent problem", f"Agent could not continue. Caller said: {text}")
         return self._say(reply)
 
+    def silence(self) -> str:
+        """Voice only: no words were heard for a while."""
+        if self.ended:
+            return self.last_reply
+        self.failures += 1
+        if self.failures >= 2:
+            return self._say(self._handover("no answer", "Caller went silent and may need a call back."))
+        return self._say(f"आवाज़ नहीं आई। {self.last_reply}")
+
+    def speech_failed(self) -> str:
+        """Voice only: words may have been lost, so a person must take over."""
+        if self.ended:
+            return self.last_reply
+        return self._say(self._handover("speech problem", "The speech service failed during the call."))
+
     # ---- order of checks: off switch, safety, person, then the current step
 
     async def _reply(self, text):

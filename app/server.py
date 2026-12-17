@@ -2,16 +2,18 @@
 import asyncio
 import json
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import prescriptions, scheduler
+from . import prescriptions, scheduler, voice
 from .calendar import MockGoogleCalendar
 from .config import now_ist
 from .conversation import Call
@@ -52,7 +54,8 @@ class Approval(BaseModel):
     items: list[Item]
 
 
-def create_app(db_path=None, clock=now_ist) -> FastAPI:
+def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILENCE_SECS) -> FastAPI:
+    """speech replaces Sarvam in tests."""
     db = Database(db_path or os.environ.get("DB_PATH", "demo.db"))
     fresh = not db.one("SELECT 1 FROM patients")
     seed(db, clock())
@@ -76,6 +79,8 @@ def create_app(db_path=None, clock=now_ist) -> FastAPI:
         task.cancel()
 
     app = FastAPI(title="Prakash Eye Care demo", lifespan=lifespan)
+    # Stops other websites from reaching this server through the browser.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
     def begin(phone, outbound=None):
         call = Call(tools, understand, phone, outbound)
@@ -83,10 +88,13 @@ def create_app(db_path=None, clock=now_ist) -> FastAPI:
         return view(call, call.start())
 
     def view(call, reply):
-        row = db.one("SELECT * FROM call_log WHERE id=?", call.id)
         if call.ended:
             calls.pop(call.id, None)
             locks.pop(call.id, None)
+        return snapshot(call, reply)
+
+    def snapshot(call, reply):
+        row = db.one("SELECT * FROM call_log WHERE id=?", call.id)
         return {"id": call.id, "phone": call.phone, "reply": reply, "ended": call.ended, "outcome": row["outcome"],
                 "tools": json.loads(row["tools"]), "playbooks": json.loads(row["playbooks"])}
 
@@ -119,6 +127,28 @@ def create_app(db_path=None, clock=now_ist) -> FastAPI:
         if not row:
             raise HTTPException(409, why)
         return begin(row["phone"], row)
+
+    @app.get("/api/voice")
+    async def voice_status():
+        return {"available": bool(speech) or voice.available()}
+
+    @app.websocket("/api/voice")
+    async def voice_call(ws: WebSocket, phone: str = "", outbound: int | None = None):
+        if ws.headers.get("origin", "").split("//")[-1] != ws.headers.get("host"):
+            return await ws.close(1008)
+        await ws.accept()
+        row, why = None, ""
+        if not (speech or voice.available()):
+            why = "Voice needs a Sarvam key. See the README."
+        elif outbound is not None:
+            row, why = scheduler.claim(db, outbound, clock())
+        elif not re.fullmatch(r"\d{4,15}", phone):
+            why = "Choose who is calling."
+        if why:
+            await ws.send_json({"type": "error", "message": why})
+            return await ws.close()
+        call = Call(tools, understand, row["phone"] if row else phone, row)
+        await voice.run(ws, call, snapshot, speech or voice.sarvam, silence_secs)
 
     # ---- staff
 
