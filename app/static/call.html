@@ -6,7 +6,9 @@
 <section><h1 id="title">Call the hospital</h1>
 <div class="row"><label>Calling from <select id="phone"></select></label>
 <button class="main" id="start">Start call</button><button id="hang" disabled>Hang up</button>
+<label><input type="checkbox" id="speak" disabled> Speak (microphone)</label>
 <label><input type="checkbox" id="aloud"> Read replies aloud</label></div>
+<p id="voicenote" class="soft" style="margin:8px 0 0"></p>
 <p id="problem" role="alert"></p><div id="talk" aria-live="polite"></div>
 <form class="row" id="form"><input id="say" lang="hi" autocomplete="off" maxlength="500" aria-label="What the caller says" placeholder="Type in Hindi or Roman letters" disabled>
 <button class="main" id="send" disabled>Say</button></form>

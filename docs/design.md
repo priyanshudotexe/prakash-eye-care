@@ -26,11 +26,21 @@ spoken, so a wrong answer can misroute a call but cannot invent advice.
 |---|---|---|
 | Google Calendar | `MockGoogleCalendar`, events in SQLite | `app/calendar.py` |
 | Gemini | `MockGemini`, keyword rules behind a real ADK agent | `app/understanding.py` |
-| Sarvam speech | Typed text; the browser can read replies aloud | the call page |
+| Sarvam speech | Real when a key is set, otherwise typed text | `app/voice.py` |
 | OCR | Sample prescription text; the parser is real | `app/prescriptions.py` |
 | Phone provider | The call page | `app/server.py` |
 
-Pipecat is not installed yet because there is no live audio to handle.
+## Speech
+
+    microphone -> WebSocket -> voice detection (on this computer) -> Sarvam Saaras v4
+      -> the same Call rules as typing -> Sarvam Bulbul v3 -> speaker
+
+- A 0.9 second pause ends a sentence, because elderly callers speak slowly.
+- Recognised words interrupt the agent. Noise without words does not.
+- 9 seconds of silence repeats the last question; the second time, a person takes over.
+- If speech fails, words may have been lost, so the call goes to a person.
+- Replies are sent to Sarvam word for word. How it pronounces medicine names, doses and
+  dates must be checked by ear before real use.
 
 ## Choices made while building
 
