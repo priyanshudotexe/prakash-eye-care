@@ -14,7 +14,7 @@ def test_red_flags(text):
 
 @pytest.mark.parametrize("text", [
     "aankh mein jalan hai", "आँख लाल है", "थोड़ी खुजली है", "dard nahi ja raha", "dard kam nahi hai",
-    "nahi dard hai", "दर्द ठीक नहीं हुआ", "haan taklif hai", "aankh se pani aata hai"])
+    "nahi dard hai", "दर्द ठीक नहीं हुआ", "haan taklif hai", "जलान हो रही है", "खुजलि है", "aankh se pani aata hai"])
 def test_symptoms(text):
     assert screen(text) == "symptom"
 

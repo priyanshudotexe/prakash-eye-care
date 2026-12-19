@@ -18,7 +18,7 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 from . import safety
-from .words import SURGERY, words, wordset, yes_no
+from .words import SURGERY, normalise, words, wordset, yes_no
 
 Intent = Literal["opd", "surgery", "follow_up", "prescription", "medicine_question",
                  "person", "stop_calls", "repeat", "goodbye", "unknown"]
@@ -45,17 +45,17 @@ NUMBERS = {}
 for value, names in enumerate(["ek एक", "do दो", "teen तीन", "char chaar चार", "paanch panch पांच",
                                "chhe chah छह", "saat सात", "aath आठ", "nau नौ", "das दस",
                                "gyarah ग्यारह", "barah बारह"], 1):
-    NUMBERS |= {w: value for w in names.split()}
+    NUMBERS |= {w: value for w in normalise(names).split()}
 WEEKDAYS = {}
 for value, names in enumerate(["somvar somwar monday सोमवार", "mangalvar mangalwar tuesday मंगलवार",
                                "budhvar budhwar wednesday बुधवार", "guruvar guruwar thursday गुरुवार",
                                "shukravar shukrawar friday शुक्रवार", "shanivar shaniwar saturday शनिवार",
                                "ravivar raviwar sunday रविवार"]):
-    WEEKDAYS |= {w: value for w in names.split()}
+    WEEKDAYS |= {w: value for w in normalise(names).split()}
 CHOICES = {}
 for value, names in enumerate(["pehla pahla pehle first पहला पहले", "doosra dusra second दूसरा दूसरे",
                                "teesra tisra third तीसरा तीसरे"], 1):
-    CHOICES |= {w: value for w in names.split()}
+    CHOICES |= {w: value for w in normalise(names).split()}
 OCLOCK = wordset("baje बजे")
 MEDICINE = wordset("dawa dava dawai davai dawaiyan drop drops medicine दवा दवाई दवाइयां ड्रॉप")
 
@@ -88,7 +88,7 @@ def _hour(ws) -> int | None:
 def _intent(ws) -> Intent:
     found, text = set(ws), " " + " ".join(ws) + " "
     has = lambda names: bool(found & wordset(names))
-    says = lambda *phrases: any(f" {p} " in text for p in phrases)
+    says = lambda *phrases: any(f" {normalise(p)} " in text for p in phrases)
     if (has("call phone कॉल फोन") and has("mat मत band बंद")):
         return "stop_calls"
     if has("insaan aadmi operator staff इंसान आदमी ऑपरेटर स्टाफ") or says(
@@ -120,8 +120,9 @@ def by_rules(text: str, today: date) -> Understanding:
     choice = next((CHOICES[w] for w in ws if w in CHOICES), None)
     if found & wordset("din दिन"):  # "doosra din" means another day
         choice = None
-    if len(ws) == 1 and ws[0] in {"1", "2", "3", "ek", "do", "teen", "एक", "दो", "तीन"}:
-        choice = int(ws[0]) if ws[0].isdigit() else NUMBERS[ws[0]]
+    if len(ws) == 1:
+        number = int(ws[0]) if ws[0].isdigit() else NUMBERS.get(ws[0], 0)
+        choice = number if 1 <= number <= 3 else choice
     part = "morning" if found & wordset("subah सुबह morning") else (
         "evening" if found & wordset("shaam sham शाम evening dopahar दोपहर") else None)
     return Understanding(intent=_intent(ws), answer=yes_no(text), part=part, hour=hour,
@@ -136,8 +137,10 @@ class MockGemini(BaseLlm):
     async def generate_content_async(self, llm_request, stream=False):
         ask = json.loads(llm_request.contents[-1].parts[0].text)
         result = by_rules(ask["caller_said"], date.fromisoformat(ask["today"]))
-        yield LlmResponse(content=types.Content(
-            role="model", parts=[types.Part(text=result.model_dump_json())]))
+        yield LlmResponse(
+            content=types.Content(role="model", parts=[types.Part(text=result.model_dump_json())]),
+            usage_metadata=types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=0, candidates_token_count=0, total_token_count=0))
 
 
 class Understander:

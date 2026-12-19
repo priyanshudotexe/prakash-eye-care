@@ -57,7 +57,8 @@ def test_opd_booking_settles_due_follow_up(tools):
 
 @pytest.mark.parametrize("phone,detail,ok", [
     ("9000000001", "रातू", True), ("9000000001", "mera gaon Ratu hai", True),
-    ("9000000001", "1956", True), ("9000000001", "Kanke", False),
+    ("9000000001", "1956", True),
+    ("9000000003", "Ormanjhi.", True), ("9000000003", "और मांझी।", True), ("9000000001", "रातु", True), ("9000000001", "1956।", True), ("9000000005", "बेड़ो।", True), ("9000000001", "Kanke", False),
     ("9999999999", "Ratu", False), ("9000000001", "", False)])
 def test_verification_needs_number_and_detail(tools, phone, detail, ok):
     assert bool(tools.verify_caller(phone, detail)) == ok

@@ -36,7 +36,7 @@ class FakeTTS(TTSService):
 
 
 def fake(lines, seconds=0.3):
-    def speech(_session):
+    def speech(_hints):
         speech.stt, speech.tts = FakeSTT(lines), FakeTTS(seconds)
         return speech.stt, speech.tts
     return speech

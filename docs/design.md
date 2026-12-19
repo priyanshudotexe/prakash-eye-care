@@ -33,8 +33,9 @@ spoken, so a wrong answer can misroute a call but cannot invent advice.
 ## Speech
 
     microphone -> WebSocket -> voice detection (on this computer) -> Sarvam Saaras v4
-      -> the same Call rules as typing -> Sarvam Bulbul v3 -> speaker
+      -> the same Call rules as typing -> Sarvam Bulbul v4 (streamed) -> speaker
 
+- Local village names are given to Sarvam as hints; without them ओरमांझी was misheard.
 - A 0.9 second pause ends a sentence, because elderly callers speak slowly.
 - Recognised words interrupt the agent. Noise without words does not.
 - 9 seconds of silence repeats the last question; the second time, a person takes over.

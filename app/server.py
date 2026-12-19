@@ -148,7 +148,8 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
             await ws.send_json({"type": "error", "message": why})
             return await ws.close()
         call = Call(tools, understand, row["phone"] if row else phone, row)
-        await voice.run(ws, call, snapshot, speech or voice.sarvam, silence_secs)
+        villages = [r["village_hi"] for r in db.all("SELECT DISTINCT village_hi FROM patients LIMIT 50")]
+        await voice.run(ws, call, snapshot, speech or voice.sarvam, silence_secs, villages)
 
     # ---- staff
 

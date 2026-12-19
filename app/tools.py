@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from .calendar import Calendar
 from .config import now_ist
 from .db import Database
+from .words import says_name
 
 
 class NotAllowed(Exception):
@@ -16,10 +17,8 @@ class Tools:
 
     def verify_caller(self, phone, detail: str) -> dict | None:
         """Number plus village or birth year must match exactly one patient."""
-        words = detail.lower().replace(",", " ").replace("।", " ").split()
         found = [p for p in self.db.all("SELECT * FROM patients WHERE phone=?", phone)
-                 if p["village"].lower() in words or p["village_hi"] in words
-                 or str(p["birth_year"]) in words]
+                 if any(says_name(detail, str(p[f])) for f in ("village", "village_hi", "birth_year"))]
         return found[0] if len(found) == 1 else None
 
     def get_availability(self, kind, after=None, before=None, limit=3) -> list[datetime]:

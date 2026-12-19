@@ -200,7 +200,7 @@ class Call:
 
     def _verify(self, text, u):
         self._log_tool("verify_caller")
-        self.patient = self.tools.verify_caller(self.phone, normalise(text))
+        self.patient = self.tools.verify_caller(self.phone, text)
         if self.patient:
             self.db.run("UPDATE call_log SET patient_id=? WHERE id=?", self.patient["id"], self.id)
             return getattr(self, f"_do_{self.after_verify.intent}")(self.after_verify)

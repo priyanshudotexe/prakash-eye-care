@@ -6,7 +6,7 @@ When unsure this errs towards reporting a symptom.
 from .words import NO, clauses, wordset
 
 SYMPTOMS = wordset("""
-dard दर्द pain jalan जलन burning chubhan चुभन pricking lali laali लाली redness khujli खुजली
+dard दर्द pain jalan jalaan जलन जलान burning chubhan चुभन pricking lali laali लाली redness khujli खुजली
 sujan soojan सूजन swelling dhundhla dhundla dhundhli dhundhlapan धुंधला धुंधली धुंधले धुंधलापन blurry blurred
 taklif takleef taqleef तकलीफ pareshani परेशानी dikkat दिक्कत keechad kichad कीचड pani paani पानी watering""")
 EYE = wordset("aankh ankh aankhen aankhon eye eyes आंख आंखें आंखों")

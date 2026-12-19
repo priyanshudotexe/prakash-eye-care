@@ -2,12 +2,14 @@
 import re
 import unicodedata
 
+# Speech recognition mixes up long and short vowels, so they are treated as the same.
+VOWELS = str.maketrans("औौऐैईीऊू", "ओोएेइिउु")
 DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
 
 
 def normalise(text: str) -> str:
     text = unicodedata.normalize("NFD", text.lower()).replace("\u093c", "")
-    return unicodedata.normalize("NFC", text).replace("ँ", "ं").translate(DIGITS)
+    return unicodedata.normalize("NFC", text).replace("ँ", "ं").translate(DIGITS).translate(VOWELS)
 
 
 def clauses(text: str) -> list[list[str]]:
@@ -27,6 +29,13 @@ def clauses(text: str) -> list[list[str]]:
 
 def words(text: str) -> list[str]:
     return [w for c in clauses(text) for w in c]
+
+
+def says_name(text: str, name: str) -> bool:
+    """True if the name was said, even if it was heard as separate words."""
+    said, target = words(text), "".join(words(name))
+    return any("".join(said[i:j]) == target for i in range(len(said))
+               for j in range(i + 1, min(i + 3, len(said)) + 1))
 
 
 def wordset(text: str) -> set[str]:

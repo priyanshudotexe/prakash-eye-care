@@ -7,7 +7,6 @@ import json
 import os
 from typing import Callable
 
-import aiohttp
 from fastapi import WebSocket
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
@@ -22,7 +21,8 @@ from pipecat.processors.audio.vad_processor import VADProcessor
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.serializers.base_serializer import FrameSerializer
 from pipecat.services.sarvam.stt import SarvamHttpSTTService
-from pipecat.services.sarvam.tts import SarvamHttpTTSService
+from pipecat.services.sarvam.tts import SarvamTTSService
+from pipecat.transcriptions.language import Language
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams, FastAPIWebsocketTransport
 from pipecat.utils.time import time_now_iso8601
 from pipecat.workers.runner import WorkerRunner
@@ -30,19 +30,26 @@ from pipecat.workers.runner import WorkerRunner
 from .conversation import Call
 
 MIC_RATE, SPEAKER_RATE = 16000, 24000
+DEFAULT_VOICE = "kavya_hi_conversational"
 PAUSE_SECS = 0.9        # how long a pause ends a sentence; elderly callers speak slowly
 SILENCE_SECS = 9.0      # no words for this long after the agent stops
 
 
-def sarvam(session: aiohttp.ClientSession):
-    """Speech-to-text and text-to-speech services. Replace this to try another provider."""
+def sarvam(hints: list[str]):
+    """Speech-to-text and text-to-speech services. Replace this to try another provider.
+
+    hints are words to listen for, such as local village names.
+    """
     key = os.environ["SARVAM_API_KEY"].strip()
-    stt = SarvamHttpSTTService(api_key=key)     # language is detected, as callers mix them
-    tts = SarvamHttpTTSService(
-        api_key=key, aiohttp_session=session, sample_rate=SPEAKER_RATE,
-        settings=SarvamHttpTTSService.Settings(
-            model="bulbul:v3", voice=os.environ.get("SARVAM_VOICE", "").strip() or "priya",
-            language="hi-IN", pace=0.9, temperature=0.3))
+    voice = os.environ.get("SARVAM_VOICE", "").strip() or DEFAULT_VOICE
+    # With Hindi set, mixed English still works and place names were heard better than with
+    # language detection. Sarvam takes at most 50 hints.
+    stt = SarvamHttpSTTService(api_key=key, keyterms=hints[:50] or None,
+                               settings=SarvamHttpSTTService.Settings(language=Language.HI_IN))
+    # Streaming: waiting for a whole reply took 4 to 15 seconds when tested.
+    tts = SarvamTTSService(api_key=key, sample_rate=SPEAKER_RATE, settings=SarvamTTSService.Settings(
+        model="bulbul:v4-flash" if "_" in voice else "bulbul:v3", voice=voice,
+        language="hi-IN", pace=0.9, temperature=0.3))
     return stt, tts
 
 
@@ -153,30 +160,30 @@ class CallProcessor(FrameProcessor):
         await super().cleanup()
 
 
-async def run(websocket: WebSocket, call: Call, snapshot, speech=sarvam, silence_secs=SILENCE_SECS):
+async def run(websocket: WebSocket, call: Call, snapshot, speech=sarvam,
+              silence_secs=SILENCE_SECS, hints=()):
     """Runs until either side ends the call. The WebSocket is already accepted."""
     transport = FastAPIWebsocketTransport(websocket=websocket, params=FastAPIWebsocketParams(
         audio_in_enabled=True, audio_out_enabled=True, serializer=BrowserSerializer()))
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-        stt, tts = speech(session)
-        processor = CallProcessor(call, snapshot, silence_secs)
-        vad = VADProcessor(vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=PAUSE_SECS)))
-        worker = PipelineWorker(
-            Pipeline([transport.input(), vad, stt, processor, tts, transport.output()]),
-            params=PipelineParams(audio_in_sample_rate=MIC_RATE, audio_out_sample_rate=SPEAKER_RATE),
-            enable_rtvi=False)
+    stt, tts = speech(list(hints))
+    processor = CallProcessor(call, snapshot, silence_secs)
+    vad = VADProcessor(vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=PAUSE_SECS)))
+    worker = PipelineWorker(
+        Pipeline([transport.input(), vad, stt, processor, tts, transport.output()]),
+        params=PipelineParams(audio_in_sample_rate=MIC_RATE, audio_out_sample_rate=SPEAKER_RATE),
+        enable_rtvi=False)
 
-        @transport.event_handler("on_client_disconnected")
-        async def gone(_transport, _client):
-            await worker.cancel()
+    @transport.event_handler("on_client_disconnected")
+    async def gone(_transport, _client):
+        await worker.cancel()
 
-        @worker.event_handler("on_pipeline_error")
-        async def failed(_worker, _frame):
-            processor.speech_failed()
+    @worker.event_handler("on_pipeline_error")
+    async def failed(_worker, _frame):
+        processor.speech_failed()
 
-        runner = WorkerRunner(handle_sigint=False)
-        try:
-            await runner.add_workers(worker)
-            await runner.run()
-        finally:
-            call.hang_up()
+    runner = WorkerRunner(handle_sigint=False)
+    try:
+        await runner.add_workers(worker)
+        await runner.run()
+    finally:
+        call.hang_up()
