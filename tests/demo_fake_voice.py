@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from app.server import create_app
 from tests.fake_speech import fake
 
-LINES = ["नहीं", "appointment chahiye", "पहला", "राम कुमार", "हाँ सही है", "बस धन्यवाद"]
+LINES = ["appointment chahiye", "नहीं", "ग्यारह बजे", "राम कुमार", "हाँ सही है", "बस धन्यवाद"]
 app = create_app(":memory:", speech=fake(LINES, seconds=0.6))
 # Lets a browser test use the recorded clip as its microphone.
 app.add_api_route("/speech.wav", lambda: FileResponse(Path(__file__).parent / "speech.wav"))

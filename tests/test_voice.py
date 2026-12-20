@@ -74,13 +74,13 @@ async def dialled(port, query="phone=9111111111"):
 
 def test_spoken_booking_and_typing_mixed():
     async def go():
-        speech = fake(["नहीं", "appointment chahiye"])
+        speech = fake(["appointment chahiye", "नहीं"])
         async with serving(speech) as port, dialled(port) as p:
             await p.until(lambda: len(p.updates()) == 1 and p.audio > 0)
             for n in (2, 3):
                 p.speech = SPEECH
                 await p.until(lambda: len(p.updates()) == n)
-            for line in ("pehla", "राम", "haan", "bas"):
+            for line in ("11 baje", "राम", "haan", "bas"):
                 n = len(p.updates())
                 await p.ws.send(json.dumps({"say": line}))
                 await p.until(lambda: len(p.updates()) == n + 1)
@@ -101,13 +101,28 @@ def test_red_flag_cuts_in_while_agent_speaks():
     asyncio.run(go())
 
 
-def test_noise_without_words_does_not_interrupt():
+def test_agent_stops_as_soon_as_the_caller_speaks():
     async def go():
-        async with serving(fake([""], seconds=5)) as port, dialled(port) as p:
+        async with serving(fake(["appointment"], seconds=8)) as port, dialled(port) as p:
+            await p.until(lambda: p.audio > 0)
+            p.speech = SPEECH[27200:]       # skip "Hello" and the pause after it
+            began = asyncio.get_running_loop().time()
+            await p.until(lambda: any(m["type"] == "clear" for m in p.messages))
+            assert asyncio.get_running_loop().time() - began < 1    # the clip lasts over 3 seconds
+            assert not any(m["type"] == "heard" for m in p.messages)
+            await p.until(lambda: len(p.updates()) == 2)            # and the words still arrive
+    asyncio.run(go())
+
+
+def test_after_noise_the_agent_says_it_again():
+    async def go():
+        speech = fake([""], seconds=5)
+        async with serving(speech) as port, dialled(port) as p:
             await p.until(lambda: p.audio > 0)
             p.speech = SPEECH
-            await asyncio.sleep(len(SPEECH) / 32000 + 2)
-            assert [m["type"] for m in p.messages] == ["update"]
+            await p.until(lambda: len(speech.tts.spoken) == 2)
+            assert speech.tts.spoken[0] == speech.tts.spoken[1]
+            assert len(p.updates()) == 1
     asyncio.run(go())
 
 
