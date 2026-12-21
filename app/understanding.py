@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from datetime import date, timedelta
 from typing import Literal
 from uuid import uuid4
@@ -30,7 +31,8 @@ class Understanding(BaseModel):
     date: str | None = Field(None, description="YYYY-MM-DD")
     part: Literal["morning", "evening"] | None = None
     hour: int | None = Field(None, ge=0, le=23)
-    choice: int | None = Field(None, ge=1, le=3, description="Which offered slot")
+    minute: int | None = Field(None, ge=0, le=59)
+    any_time: bool = Field(False, description="Caller accepts any time or wants the earliest")
     symptom: Literal["symptom", "red_flag"] | None = None
 
 
@@ -52,11 +54,14 @@ for value, names in enumerate(["somvar somwar monday सोमवार", "manga
                                "shukravar shukrawar friday शुक्रवार", "shanivar shaniwar saturday शनिवार",
                                "ravivar raviwar sunday रविवार"]):
     WEEKDAYS |= {w: value for w in normalise(names).split()}
-CHOICES = {}
-for value, names in enumerate(["pehla pahla pehle first पहला पहले", "doosra dusra second दूसरा दूसरे",
-                               "teesra tisra third तीसरा तीसरे"], 1):
-    CHOICES |= {w: value for w in normalise(names).split()}
-OCLOCK = wordset("baje बजे")
+MONTHS = {}
+for value, names in enumerate(["january जनवरी", "february फरवरी", "march मार्च", "april अप्रैल", "may मई",
+                               "june जून", "july जुलाई", "august अगस्त", "september सितंबर सितम्बर",
+                               "october अक्टूबर", "november नवंबर नवम्बर", "december दिसंबर दिसम्बर"], 1):
+    MONTHS |= {w: value for w in normalise(names).split()}
+OCLOCK = wordset("baje bajkar baj बजे बजकर बज se से")     # "se" as in "10 se 11 baje"
+HALF, QUARTER_PAST, QUARTER_TO = wordset("saadhe sadhe साढे"), wordset("sava सवा"), wordset("paune पौने")
+FIXED = {w: t for names, t in (("dedh डेढ", (1, 30)), ("dhai ढाई", (2, 30))) for w in wordset(names)}
 MEDICINE = wordset("dawa dava dawai davai dawaiyan drop drops medicine दवा दवाई दवाइयां ड्रॉप")
 
 
@@ -69,6 +74,14 @@ def _date(ws, today: date) -> date | None:
         if w in WEEKDAYS:
             return today + timedelta(days=(WEEKDAYS[w] - today.weekday()) % 7)
     for number, unit in zip(ws, ws[1:]):
+        if number.isdigit() and unit in MONTHS:
+            for year in (today.year, today.year + 1):
+                try:
+                    found_day = date(year, MONTHS[unit], int(number))
+                except ValueError:
+                    continue
+                if found_day >= today:
+                    return found_day
         if number.isdigit() and unit in wordset("tarikh tareekh तारीख"):
             for n in range(62):
                 if (today + timedelta(days=n)).day == int(number):
@@ -76,13 +89,31 @@ def _date(ws, today: date) -> date | None:
     return None
 
 
-def _hour(ws) -> int | None:
-    for number, unit in zip(ws, ws[1:]):
-        if unit in OCLOCK:
-            hour = int(number) if number.isdigit() else NUMBERS.get(number)
-            if hour and hour <= 23:
-                return hour + 12 if hour < 8 else hour
-    return None
+def _time(ws, part) -> tuple[int, int] | None:
+    """Reads "11 baje", "11:30", "saadhe das", "sava gyarah", "10 bajkar 20 minute"."""
+    number = lambda w: int(w) if w.isdigit() else NUMBERS.get(w)
+    hour = minute = None
+    for i, w in enumerate(ws):
+        after = ws[i + 1] if i + 1 < len(ws) else ""
+        if w in FIXED:
+            hour, minute = FIXED[w]
+        elif w in HALF | QUARTER_PAST | QUARTER_TO and number(after):
+            hour, minute = number(after), 30 if w in HALF else 15
+            if w in QUARTER_TO:
+                hour, minute = hour - 1 or 12, 45
+        elif number(w) and w.isdigit() and re.fullmatch(r"[0-5]\d", after):
+            hour, minute = int(w), int(after)
+        elif number(w) and (after in OCLOCK or len(ws) == 1):
+            hour, minute = number(w), 0
+            if after in wordset("bajkar बजकर") and i + 2 < len(ws):
+                minute = number(ws[i + 2]) or 0
+        if hour:
+            break
+    if not hour or hour > 23 or minute > 59:
+        return None
+    if part == "evening" and hour < 12 or part is None and hour < 8:
+        hour += 12
+    return hour, minute
 
 
 def _intent(ws) -> Intent:
@@ -115,19 +146,15 @@ def _intent(ws) -> Intent:
 
 def by_rules(text: str, today: date) -> Understanding:
     ws = words(text)
-    found = set(ws)
-    day, hour = _date(ws, today), _hour(ws)
-    choice = next((CHOICES[w] for w in ws if w in CHOICES), None)
-    if found & wordset("din दिन"):  # "doosra din" means another day
-        choice = None
-    if len(ws) == 1:
-        number = int(ws[0]) if ws[0].isdigit() else NUMBERS.get(ws[0], 0)
-        choice = number if 1 <= number <= 3 else choice
+    found, joined = set(ws), " " + " ".join(ws) + " "
     part = "morning" if found & wordset("subah सुबह morning") else (
         "evening" if found & wordset("shaam sham शाम evening dopahar दोपहर") else None)
-    return Understanding(intent=_intent(ws), answer=yes_no(text), part=part, hour=hour,
-                         date=day.isoformat() if day else None, choice=choice,
-                         symptom=safety.screen(text))
+    day, clock = _date(ws, today), _time(ws, part)
+    any_time = bool(found & wordset("jaldi जल्दी pehla pehle पहला पहले")) or any(
+        f" {normalise(p)} " in joined for p in ("koi bhi", "kabhi bhi", "कोई भी", "कभी भी"))
+    return Understanding(intent=_intent(ws), answer=yes_no(text), part=part, any_time=any_time,
+                         hour=clock and clock[0], minute=clock and clock[1],
+                         date=day.isoformat() if day else None, symptom=safety.screen(text))
 
 
 class MockGemini(BaseLlm):

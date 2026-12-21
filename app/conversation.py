@@ -4,20 +4,22 @@ from datetime import date, datetime, time, timedelta
 from uuid import uuid4
 
 from . import playbooks, prescriptions, safety
-from .calendar import SlotTaken
+from .calendar import MINUTES, SlotTaken
 from .config import CALLBACK_MINUTES, IST, MAX_ATTEMPTS, POST_SURGERY_DAYS
-from .speech import say_date, say_slot
+from .speech import say_date, say_range, say_slot, say_time
 from .tools import Tools
 from .understanding import Understanding
 from .words import SURGERY, normalise, words, wordset
 
 SCREEN_Q = "क्या अभी आपकी आँख में कोई तकलीफ़ है?"
+OPENING_Q = "आज मैं आपकी कैसे सहायता कर सकती हूँ?"
 MENU_Q = "बताइए, मैं क्या मदद कर सकती हूँ?"
 MORE_Q = "क्या और कुछ मदद चाहिए?"
 VERIFY_Q = "पहचान के लिए अपने गाँव का नाम या जन्म का साल बताइए।"
 BOOK_Q = "क्या मैं अपॉइंटमेंट देख दूँ?"
 NAME_Q = "मरीज़ का पूरा नाम बताइए।"
 SURGERY_Q = "क्या पिछले कुछ महीनों में आपकी आँख का ऑपरेशन हुआ है?"
+TIME_Q = "आप किस समय आना चाहेंगे?"
 BYE = "धन्यवाद। नमस्ते।"
 NAME_FILLER = wordset("mera meri naam name hai ji main hoon hun patient ka मेरा मेरी नाम है जी मैं हूं मरीज का")
 
@@ -26,7 +28,7 @@ class Call:
     def __init__(self, tools: Tools, understand, phone: str, outbound: dict | None = None):
         self.id, self.tools, self.db = uuid4().hex[:12], tools, tools.db
         self.understand, self.phone, self.outbound = understand, phone, outbound
-        self.state, self.ended, self.failures = "screen", False, 0
+        self.state, self.ended, self.failures = "opening", False, 0
         self.patient = None         # set only after number + spoken detail match
         self.booking_for = None     # patient an outgoing call reached; no record access
         self.verify_failures, self.after_verify = 0, None
@@ -48,8 +50,8 @@ class Call:
             self.state = "right_person"
             return self._say("नमस्ते, मैं प्रकाश आई केयर की कंप्यूटर सहायक बोल रही हूँ। "
                              f"क्या मेरी बात {self.booking_for['name']} जी से हो रही है?")
-        return self._say("नमस्ते, प्रकाश आई केयर। मैं अस्पताल की कंप्यूटर सहायक हूँ। "
-                         f"यह कॉल रिकॉर्ड होती है। {SCREEN_Q}")
+        return self._say("नमस्ते, मैं प्रकाश आई केयर की कंप्यूटर सहायक हूँ। "
+                         f"यह कॉल रिकॉर्ड होती है। {OPENING_Q}")
 
     async def hear(self, text: str) -> str:
         if self.ended:
@@ -152,6 +154,15 @@ class Call:
 
     # ---- steps. Each returns the reply, or None if the answer was not understood.
 
+    def _opening(self, text, u):
+        """The caller says what they need; the eye question always comes before acting on it."""
+        if u.intent == "goodbye":
+            return self._end("completed", BYE)
+        if u.intent == "unknown":
+            return MENU_Q if u.answer == "yes" else None
+        self.wanted, self.state = u, "screen"
+        return f"ज़रूर। पहले बताइए, {SCREEN_Q}"
+
     def _screen(self, text, u):
         if u.answer == "no":
             wanted, self.wanted = (u if u.intent not in ("unknown", "goodbye") else self.wanted), None
@@ -253,7 +264,8 @@ class Call:
         return f"{prescriptions.explain(found)} {SCREEN_Q}"
 
     def _offer_booking(self, text, u):
-        if u.answer == "no" and not (u.date or u.part or u.hour):
+        timed = u.date or u.part or u.any_time or u.hour is not None
+        if u.answer == "no" and not timed:
             if self.outbound:
                 self._outbound_status("declined")
             if self.symptom_seen:
@@ -261,48 +273,71 @@ class Call:
                                  f"वहाँ से आपको कॉल आएगी। {BYE}")
             self.state = "menu"
             return f"ठीक है। {MORE_Q}"
-        if u.answer == "yes" or u.date or u.part or u.hour or u.intent == "opd":
-            if not (u.date or u.part or u.hour) and self.wanted:
+        if u.answer == "yes" or timed or u.intent == "opd":
+            if not timed and self.wanted:
                 u, self.wanted = self.wanted, None
             return self._offer(u)
         return self._route(u) if u.intent not in ("unknown", "goodbye") else None
 
     def _offer(self, u):
+        """Says when the doctor is free on one day, as ranges. A named time goes to read-back."""
         self._log_tool("get_availability")
-        self.state, prefix, fits = "choose", "", []
-        if u.date or u.part or u.hour:
-            after = datetime.combine(date.fromisoformat(u.date), time(), IST) if u.date else None
-            fits = self.tools.get_availability(
-                self.kind, after, after + timedelta(days=1) if after else None, limit=2000)
-            if u.part:
-                fits = [s for s in fits if (s.hour < 13) == (u.part == "morning")]
-            if u.hour:
-                fits = [s for s in fits if s.hour == u.hour]
-            if not fits:
-                prefix = "उस समय जगह ख़ाली नहीं है। "
-                fits = self.tools.get_availability(self.kind, after)
-        self.slots = (fits or self.tools.get_availability(self.kind))[:3]
-        if not self.slots:
+        after = datetime.combine(date.fromisoformat(u.date), time(), IST) if u.date else None
+        free = self.tools.get_availability(self.kind, after, limit=5000)
+        if not free:
             return self._handover("no free slots", f"No free {self.kind} slots to offer.")
-        what = "ऑपरेशन" if self.kind == "Cataract" else "डॉक्टर से मिलने"
-        if len(self.slots) == 1:
-            return f"{prefix}{what} का समय {say_slot(self.slots[0])} ख़ाली है। क्या यह ठीक है?"
-        listed = "; ".join(f"{n}, {say_slot(s)}" for n, s in
-                           zip(("पहला", "दूसरा", "तीसरा"), self.slots))
-        return f"{prefix}{what} के लिए ये समय ख़ाली हैं। {listed}। कौन सा ठीक रहेगा?"
+        fits = [s for s in free if self._in_part(s, u.part) and (u.hour is None or s.hour == u.hour)
+                and (not u.date or s.date().isoformat() == u.date)]
+        self.state, prefix = "choose", ""
+        if not fits:
+            same_day = [s for s in free if s.date().isoformat() == u.date]
+            fits = same_day or free
+            prefix = "उस समय जगह ख़ाली नहीं है। " if same_day or not u.date else "उस दिन जगह ख़ाली नहीं है। "
+        day = fits[0].date()
+        self.slots = [s for s in free if s.date() == day]
+        if u.hour is not None and not prefix:
+            return self._nearest(u)
+        listed = [s for s in fits if s.date() == day]
+        who = "ऑपरेशन के लिए" if self.kind == "Cataract" else "डॉक्टर से मिलने के लिए"
+        return f"{prefix}{who} {say_date(day)} को {self._ranges(listed)} समय ख़ाली है। {TIME_Q}"
+
+    @staticmethod
+    def _in_part(slot, part):
+        return part is None or (slot.hour < 13) == (part == "morning")
+
+    def _ranges(self, slots) -> str:
+        """Joins free slots, ignoring gaps under an hour so the sentence stays short."""
+        length, ranges = timedelta(minutes=MINUTES[self.kind]), []
+        for slot in slots:
+            if ranges and slot - ranges[-1][1] < timedelta(hours=1):
+                ranges[-1][1] = slot + length
+            else:
+                ranges.append([slot, slot + length])
+        return " और ".join(say_range(*r) for r in ranges)
+
+    def _nearest(self, u):
+        """The free slot closest to the time the caller named, on the day being discussed."""
+        wanted = datetime.combine(self.slots[0].date(), time(u.hour, u.minute or 0), IST)
+        slot = min(self.slots, key=lambda s: abs(s - wanted))
+        gap = abs(slot - wanted)
+        if gap > timedelta(hours=1):
+            return (f"उस समय जगह ख़ाली नहीं है। {say_date(slot.date())} को {self._ranges(self.slots)} "
+                    f"समय ख़ाली है। {TIME_Q}")
+        near = f"ठीक उस समय जगह नहीं है, सबसे पास {say_time(slot)} का समय है। "
+        return (near if gap else "") + self._chosen(slot)
 
     def _choose(self, text, u):
-        if u.date or u.hour or u.part:
-            fits = [s for s in self.slots if (not u.date or s.date().isoformat() == u.date)
-                    and (not u.hour or s.hour == u.hour)
-                    and (not u.part or (s.hour < 13) == (u.part == "morning"))]
-            if u.choice and u.choice <= len(self.slots) and self.slots[u.choice - 1] in fits:
-                return self._chosen(self.slots[u.choice - 1])
-            return self._chosen(fits[0]) if len(fits) == 1 and u.answer != "no" else self._offer(u)
-        if u.choice and u.choice <= len(self.slots):
-            return self._chosen(self.slots[u.choice - 1])
+        if u.date and u.date != self.slots[0].date().isoformat():
+            return self._offer(u)
+        if u.hour is not None:
+            return self._nearest(u)
+        fits = [s for s in self.slots if self._in_part(s, u.part)]
+        if u.part or u.any_time:
+            return self._chosen(fits[0]) if fits else self._offer(u)
         if u.answer == "no" or "din" in words(text) or "दिन" in words(text):
             return "ठीक है। आपको कौन सा दिन या समय चाहिए?"
+        if u.date:
+            return self._offer(u)
         if u.answer == "yes" and len(self.slots) == 1:
             return self._chosen(self.slots[0])
         return None
@@ -331,12 +366,13 @@ class Call:
         return f"{self.name} जी, {what}: {say_slot(self.slot)}। सही है?"
 
     def _confirm(self, text, u):
-        if u.date or u.hour or u.part:
+        if u.date or u.part or u.hour is not None:
             same = ((not u.date or u.date == self.slot.date().isoformat())
-                    and (not u.hour or u.hour == self.slot.hour)
-                    and (not u.part or (self.slot.hour < 13) == (u.part == "morning")))
+                    and (u.hour is None or (u.hour, u.minute or 0) == (self.slot.hour, self.slot.minute))
+                    and self._in_part(self.slot, u.part))
             if not same or u.answer == "no":
-                return self._offer(u)
+                self.state = "choose"
+                return self._choose(text, u)
         if u.answer == "no":
             if set(words(text)) & wordset("naam name नाम") and not self.patient:
                 self.name = None
@@ -349,7 +385,7 @@ class Call:
         try:
             self.tools.book(self.kind, self.slot, self.name, self.phone, person and person["id"])
         except SlotTaken:
-            return f"माफ़ कीजिए, वह समय अभी भर गया। {self._offer(Understanding())}"
+            return f"माफ़ कीजिए, वह समय अभी भर गया। {self._offer(Understanding(date=self.slot.date().isoformat()))}"
         self.db.run("UPDATE call_log SET outcome='booked' WHERE id=?", self.id)
         if self.outbound:
             self._outbound_status("booked")

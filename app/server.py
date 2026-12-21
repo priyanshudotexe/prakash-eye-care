@@ -4,6 +4,7 @@ import json
 import os
 import re
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -15,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from . import prescriptions, scheduler, voice
 from .calendar import MockGoogleCalendar
-from .config import now_ist
+from .config import POST_SURGERY_DAYS, now_ist
 from .conversation import Call
 from .db import Database
 from .seed import seed
@@ -155,8 +156,10 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
 
     @app.get("/api/demo-patients")
     async def demo_patients():
-        return db.all("SELECT id,name,phone,village,birth_year,surgery_advised,"
-                      "glaucoma_listed FROM patients ORDER BY id")
+        since = (clock().date() - timedelta(days=POST_SURGERY_DAYS)).isoformat()
+        return db.all("SELECT id,name,phone,village,birth_year,surgery_advised,glaucoma_listed,"
+                      " EXISTS (SELECT 1 FROM visits v WHERE v.patient_id=patients.id AND"
+                      " v.type='surgery' AND v.date>=?) recent_surgery FROM patients ORDER BY id", since)
 
     @app.get("/api/staff")
     async def staff():

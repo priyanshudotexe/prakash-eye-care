@@ -13,6 +13,9 @@ EYE = wordset("aankh ankh aankhen aankhon eye eyes आंख आंखें आ
 RED = wordset("lal laal red लाल")
 SEE = wordset("dikh dikhai dikhna dikhta dikhti nazar najar roshni vision दिख दिखाई दिखना दिखता दिखती नजर रोशनी")
 SEE_BAD = NO | wordset("band kam gayab chali achanak lost loss बंद कम गायब चली अचानक")
+# Trouble seeing far or near things is usually about glasses: a consultation, not an emergency.
+FAR_NEAR = wordset("door dur paas pas दूर पास")
+LOST = wordset("band gayab chali achanak lost loss बंद गायब चली अचानक")
 SEVERE = wordset("tez tej bahut bahot zyada jyada asahniya bardasht severe तेज बहुत ज्यादा असहनीय बर्दाश्त")
 SUDDEN = wordset("achanak sudden suddenly अचानक")
 ALWAYS_RED = wordset("""
@@ -44,8 +47,11 @@ def screen(text: str) -> str | None:
     """Returns "red_flag", "symptom" or None."""
     found = {w for c in clauses(text) if not _denied(c) for w in c}
     symptom = bool(found & SYMPTOMS or (found & EYE and found & RED))
-    if found & ALWAYS_RED or (found & SEE and found & SEE_BAD):
+    poor_sight = bool(found & SEE and found & SEE_BAD)
+    glasses = poor_sight and found & FAR_NEAR and not found & (LOST | SEVERE | SUDDEN)
+    if found & ALWAYS_RED or (poor_sight and not glasses):
         return "red_flag"
+    symptom = symptom or bool(glasses)
     if symptom and found & (SEVERE | SUDDEN):
         return "red_flag"
     return "symptom" if symptom else None

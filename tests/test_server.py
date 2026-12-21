@@ -20,7 +20,7 @@ def test_pages_load(client):
 
 def test_booking_and_staff_view(client):
     call = client.post("/api/calls", json={"phone": "9111111111"}).json()
-    for line in ("nahi", "appointment chahiye", "pehla", "राम", "haan"):
+    for line in ("appointment chahiye", "nahi", "11 baje", "राम", "haan"):
         out = client.post(f"/api/calls/{call['id']}/say", json={"text": line}).json()
     assert out["outcome"] == "booked"
     client.post(f"/api/calls/{call['id']}/hangup")
@@ -47,9 +47,9 @@ def test_random_calls_keep_the_safety_rules(client):
                        client.get("/api/staff").json()["sample"]}).json()["id"]
     items = client.get("/api/staff").json()["prescriptions"][0]["items"]
     assert client.post(f"/api/prescriptions/{scan}/approve", json={"items": items}).status_code == 200
-    lines = ["haan", "nahi", "appointment chahiye", "pehla", "doosra", "kal", "shaam ko", "5 baje",
+    lines = ["haan", "nahi", "appointment chahiye", "11 baje", "koi bhi", "kal", "shaam ko", "5 baje",
              "operation karana hai", "agli jaanch kab hai", "parcha samjhao", "jalan hai", "Ormanjhi",
-             "1961", "Ratu", "राम कुमार", "phir se boliye", "bas", "xyz", "somvar 11 baje", "teesra"]
+             "1961", "Ratu", "राम कुमार", "phir se boliye", "bas", "xyz", "somvar 11 baje", "saadhe barah"]
     for _ in range(250):
         phone = rng.choice(["9000000001", "9000000002", "9000000003", "9111111111"])
         call = client.post("/api/calls", json={"phone": phone}).json()

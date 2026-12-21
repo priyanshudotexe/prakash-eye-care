@@ -36,8 +36,8 @@ replacing the head of operations.
 
 ## Use cases
 
-1. **OPD booking.** Offers free slots inside the calendar's "OPD" blocks, reads the
-   choice back, then saves it.
+1. **OPD booking.** Says when the doctor is free as time ranges from the calendar's "OPD"
+   blocks. The caller names a time, the agent reads it back, then saves it.
 2. **Cataract surgery booking.** Offers slots inside "Cataract" blocks only to a
    verified patient whose doctor has marked surgery as advised. Everyone else is
    offered a consultation first.
@@ -54,8 +54,8 @@ replacing the head of operations.
 
 ## Safety rules
 
-1. Every incoming call starts with the red-flag question. Every later sentence, on
-   every kind of call, is also screened.
+1. The agent opens by asking how it can help, then asks the red-flag question before
+   acting on any request. Every sentence, on every kind of call, is screened.
 2. A red flag, or any symptom after surgery, goes to a person at once.
 3. The LLM only works out what the caller means. It never writes what the agent says.
 4. Medical wording comes from versioned playbooks the doctor approved, or from

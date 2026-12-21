@@ -31,12 +31,12 @@ are a tone.
 
 ## Things to try
 
-1. **OPD booking:** new caller, `nahi`, `appointment chahiye`, `pehla`, a name, `haan`.
-2. **Surgery:** रमेश महतो, `nahi`, `motiyabind ka operation karana hai`, `Kanke`, `pehla`,
+1. **OPD booking:** new caller, `appointment chahiye`, `nahi`, `subah 11 baje`, a name, `haan`.
+2. **Surgery:** रमेश महतो, `motiyabind ka operation karana hai`, `nahi`, `Kanke`, `koi bhi samay`,
    `haan`. Any other patient is sent for a consultation first.
 3. **Emergency:** say `achanak dikhai nahi de raha` at any point.
 4. **Prescription:** on the staff page, read and approve the sample for सुनीता कुमारी. Then
-   call as her: `nahi`, `mera parcha samjhao`, `Ormanjhi`.
+   call as her: `mera parcha samjhao`, `nahi`, `Ormanjhi`.
 5. **Outgoing call:** on the staff page, choose "Make this call and play the patient".
 
 ## Tests

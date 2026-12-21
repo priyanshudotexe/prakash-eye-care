@@ -1,6 +1,6 @@
 import { $, api, el } from "./common.js";
 import { voiceCall } from "./voice.js";
-const LINES = ["haan", "nahi", "appointment chahiye", "pehla", "motiyabind ka operation karana hai",
+const LINES = ["haan", "nahi", "appointment chahiye", "subah 11 baje", "koi bhi samay", "motiyabind ka operation karana hai",
   "agli jaanch kab hai", "mera parcha samjhao", "aankh mein jalan hai", "achanak dikhai nahi de raha",
   "kisi se baat karao", "phir se boliye"];
 let call = null, patients = [], busy = false, line = null, dial = null;
@@ -61,6 +61,7 @@ function who() {
   $("who").replaceChildren(...(p ? [el("p", {}, el("b", { textContent: p.name })),
     el("div", { textContent: `Village: ${p.village}. Born: ${p.birth_year}.` }),
     el("div", { className: "soft", textContent: "The agent asks for one of these before sharing anything from the record." }),
+    p.recent_surgery ? el("div", { textContent: "Had eye surgery recently, so any eye problem goes to a person." }) : null,
     p.surgery_advised ? el("div", { textContent: "The doctor has advised cataract surgery." }) : null,
     p.glaucoma_listed ? el("div", { textContent: "On the glaucoma list." }) : null].filter(Boolean)
     : [el("p", { textContent: "A new caller. The hospital has no record of this number." })]));
@@ -80,8 +81,8 @@ window.speechSynthesis?.addEventListener("voiceschanged", checkVoice);
 checkVoice(); controls();
 await act(async () => {
   patients = await api("demo-patients");
-  $("phone").append(...patients.map(p => el("option", { value: p.phone, textContent: `${p.name} (${p.phone})` })),
-    el("option", { value: "9111111111", textContent: "New caller (9111111111)" }));
+  $("phone").append(el("option", { value: "9111111111", textContent: "New caller (9111111111)" }),
+    ...patients.map(p => el("option", { value: p.phone, textContent: `${p.name} (${p.phone})` })));
   dial = new URLSearchParams(location.search).get("dial");
   if (dial) {
     history.replaceState(null, "", "/");

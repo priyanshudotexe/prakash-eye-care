@@ -37,7 +37,8 @@ spoken, so a wrong answer can misroute a call but cannot invent advice.
 
 - Local village names are given to Sarvam as hints; without them ओरमांझी was misheard.
 - A 0.9 second pause ends a sentence, because elderly callers speak slowly.
-- Recognised words interrupt the agent. Noise without words does not.
+- The agent stops as soon as the caller makes a sound. If no words follow, such as after a
+  cough, it says the last reply again.
 - 9 seconds of silence repeats the last question; the second time, a person takes over.
 - If speech fails, words may have been lost, so the call goes to a person.
 - Replies are sent to Sarvam word for word. How it pronounces medicine names, doses and
@@ -51,6 +52,8 @@ spoken, so a wrong answer can misroute a call but cannot invent advice.
 - Glaucoma target age is 60. Listed patients are due after 3 months, others after 12.
 - Outgoing calls: 10:00-18:00 India time, at most 3 attempts.
 - Demo callback promise: 30 minutes.
+- Trouble seeing far or near things, if not sudden, leads to a consultation, not an
+  emergency transfer. The doctor must confirm this.
 - Red flags and playbook wording are placeholders, **not approved by a doctor**.
 - The staff page has no login, so the server listens only on this computer.
 
