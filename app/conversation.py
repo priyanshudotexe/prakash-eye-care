@@ -9,8 +9,10 @@ from .config import CALLBACK_MINUTES, IST, MAX_ATTEMPTS, POST_SURGERY_DAYS
 from .speech import say_date, say_range, say_slot, say_time
 from .tools import Tools
 from .understanding import Understanding
-from .words import SURGERY, normalise, words, wordset
+from .words import NO, SURGERY, YES, normalise, words, wordset
 
+INTRO = "नमस्ते, मैं प्रकाश आई केयर की कंप्यूटर सहायक हूँ। यह कॉल रिकॉर्ड होती है। "
+SORRY, NO_SOUND = "माफ़ कीजिए, समझ नहीं आया। ", "आवाज़ नहीं आई। "
 SCREEN_Q = "क्या अभी आपकी आँख में कोई तकलीफ़ है?"
 OPENING_Q = "आज मैं आपकी कैसे सहायता कर सकती हूँ?"
 MENU_Q = "बताइए, मैं क्या मदद कर सकती हूँ?"
@@ -22,6 +24,7 @@ SURGERY_Q = "क्या पिछले कुछ महीनों में
 TIME_Q = "आप किस समय आना चाहेंगे?"
 BYE = "धन्यवाद। नमस्ते।"
 NAME_FILLER = wordset("mera meri naam name hai ji main hoon hun patient ka मेरा मेरी नाम है जी मैं हूं मरीज का")
+NOT_NAME = wordset("aur mein isme isko usko yeh woh kya to phir और में इसमें इसको उसको ये यह वो वह क्या तो फिर")
 
 
 class Call:
@@ -50,8 +53,7 @@ class Call:
             self.state = "right_person"
             return self._say("नमस्ते, मैं प्रकाश आई केयर की कंप्यूटर सहायक बोल रही हूँ। "
                              f"क्या मेरी बात {self.booking_for['name']} जी से हो रही है?")
-        return self._say("नमस्ते, मैं प्रकाश आई केयर की कंप्यूटर सहायक हूँ। "
-                         f"यह कॉल रिकॉर्ड होती है। {OPENING_Q}")
+        return self._say(INTRO + OPENING_Q)
 
     async def hear(self, text: str) -> str:
         if self.ended:
@@ -73,7 +75,7 @@ class Call:
         self.failures += 1
         if self.failures >= 2:
             return self._say(self._handover("no answer", "Caller went silent and may need a call back."))
-        return self._say(f"आवाज़ नहीं आई। {self.last_reply}")
+        return self._say(NO_SOUND + self._question())
 
     def speech_failed(self) -> str:
         """Voice only: words may have been lost, so a person must take over."""
@@ -112,10 +114,16 @@ class Call:
             self.failures += 1
             if self.failures >= 2:
                 return self._handover("not understood", f"Not understood twice. Last words: {text}")
-            question = self.last_reply.removeprefix("माफ़ कीजिए, समझ नहीं आया। ")
-            return f"माफ़ कीजिए, समझ नहीं आया। {question}"
+            return SORRY + self._question()
         self.failures = 0
         return reply
+
+    def _question(self) -> str:
+        """The last reply without its introduction or apology, for asking again."""
+        said = self.last_reply
+        for opener in (SORRY, NO_SOUND, INTRO):
+            said = said.removeprefix(opener)
+        return said
 
     # ---- symptoms
 
@@ -354,10 +362,13 @@ class Call:
 
     def _name(self, text, u):
         kept = [w for w in text.replace("।", " ").replace(".", " ").split()
-                if normalise(w) not in NAME_FILLER]
+                if normalise(w.strip(",?!")) not in NAME_FILLER | YES | NO]
         if not 1 <= len(kept) <= 5 or any(c.isdigit() for c in text) or u.intent != "unknown":
             return None
-        self.name = " ".join(kept)
+        plain = [normalise(w) for w in kept]
+        if set(plain) & NOT_NAME or len(set(plain)) < len(plain):   # stray talk, not a name
+            return None
+        self.name = " ".join(kept).strip(",?! ")
         return self._read_back()
 
     def _read_back(self):

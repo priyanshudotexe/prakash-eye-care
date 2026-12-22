@@ -2,7 +2,7 @@
 export async function voiceCall(query, on, closed) {
   let stream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false } });
   } catch { throw new Error("The microphone is blocked or missing. Allow it in the browser, or untick “Speak” and type."); }
   const input = new AudioContext({ sampleRate: 16000 }), output = new AudioContext();
   const playing = new Set();

@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import json
+import struct
 import wave
 from pathlib import Path
 
@@ -15,6 +16,12 @@ from tests.fake_speech import fake
 
 SPEECH = wave.open(str(Path(__file__).parent / "speech.wav")).readframes(10**9)
 FRAME = 640     # 20 ms
+TALK = SPEECH[27200:]       # without "Hello" and the pause after it
+BLIP = TALK[6400:19200]     # 0.4 s: voice detection fires, but it is too short to be a sentence
+
+
+def quieter(pcm, by):
+    return struct.pack(f"<{len(pcm) // 2}h", *(int(v * by) for v, in struct.iter_unpack("<h", pcm)))
 
 
 @contextlib.asynccontextmanager
@@ -105,7 +112,7 @@ def test_agent_stops_as_soon_as_the_caller_speaks():
     async def go():
         async with serving(fake(["appointment"], seconds=8)) as port, dialled(port) as p:
             await p.until(lambda: p.audio > 0)
-            p.speech = SPEECH[27200:]       # skip "Hello" and the pause after it
+            p.speech = TALK
             began = asyncio.get_running_loop().time()
             await p.until(lambda: any(m["type"] == "clear" for m in p.messages))
             assert asyncio.get_running_loop().time() - began < 1    # the clip lasts over 3 seconds
@@ -123,6 +130,43 @@ def test_after_noise_the_agent_says_it_again():
             await p.until(lambda: len(speech.tts.spoken) == 2)
             assert speech.tts.spoken[0] == speech.tts.spoken[1]
             assert len(p.updates()) == 1
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("sound,words", [(BLIP, "हाँ"), (BLIP, "रातू"), (quieter(TALK, 0.05), "हाँ")])
+def test_small_and_distant_sounds_do_not_stop_the_agent(sound, words):
+    async def go():
+        speech = fake([words], seconds=5)
+        async with serving(speech) as port, dialled(port) as p:
+            await p.until(lambda: p.audio > 0)
+            await asyncio.sleep(1)      # voice detection needs a moment of quiet first
+            p.speech = sound
+            await asyncio.sleep(len(sound) / 32000 + 1.8)
+            assert [m["type"] for m in p.messages] == ["update"]
+            assert len(speech.tts.spoken) == 1
+    asyncio.run(go())
+
+
+def test_short_red_flag_still_cuts_in():
+    async def go():
+        async with serving(fake(["अचानक दिखाई नहीं दे रहा"], seconds=8)) as port, dialled(port) as p:
+            await p.until(lambda: p.audio > 0)
+            p.speech = BLIP
+            await p.until(lambda: len(p.updates()) == 2)
+            assert p.updates()[-1]["outcome"] == "transferred"
+    asyncio.run(go())
+
+
+def test_constant_noise_neither_loops_nor_stalls(monkeypatch):
+    monkeypatch.setattr("app.voice.LONG_SECS", 1.0)
+
+    async def go():
+        speech = fake([], seconds=2)
+        async with serving(speech, silence_secs=1.0) as port, dialled(port) as p:
+            await p.until(lambda: p.audio > 0)
+            p.speech = TALK * 12
+            await p.until(lambda: p.updates()[-1]["ended"], 25)     # reaches a person
+            assert speech.tts.spoken.count(speech.tts.spoken[0]) == 2   # repeated once, not forever
     asyncio.run(go())
 
 

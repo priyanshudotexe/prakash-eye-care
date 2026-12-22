@@ -290,3 +290,16 @@ def test_gives_up_after_three_attempts(tools, db):
         call.hang_up()
         assert status(db, 1) == expected
     assert dial(db, 1)[0] is None
+
+
+def test_stray_talk_is_not_saved_as_a_name(tools):
+    call, r = talk(tools, "9111", "appointment chahiye", "nahi", "11 baje", "हाँ, सही है।")
+    assert r[-1].endswith("मरीज़ का पूरा नाम बताइए।") and call.name is None
+    call, r = talk(tools, "9111", "appointment chahiye", "nahi", "11 baje", "और और और इसमें।")
+    assert r[-1].endswith("मरीज़ का पूरा नाम बताइए।") and call.name is None
+    assert "रतन देवी जी" in asyncio.run(call.hear("मेरा नाम रतन देवी है"))
+
+
+def test_asking_again_does_not_repeat_the_introduction(tools):
+    _, r = talk(tools, "9111", "रातू।")
+    assert r[-1] == "माफ़ कीजिए, समझ नहीं आया। आज मैं आपकी कैसे सहायता कर सकती हूँ?"

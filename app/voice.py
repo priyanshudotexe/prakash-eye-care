@@ -4,13 +4,16 @@ Only this file knows about audio. The words go through the same Call rules as ty
 """
 import asyncio
 import json
+import logging
 import os
+from collections import deque
 from typing import Callable
 
 import aiohttp
+import numpy as np
 from fastapi import WebSocket
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.audio.vad.vad_analyzer import VADParams
+from pipecat.audio.vad.vad_analyzer import VADParams, VADState
 from pipecat.frames.frames import (BotStartedSpeakingFrame, BotStoppedSpeakingFrame, EndWorkerFrame,
                                    ErrorFrame, Frame, InputAudioRawFrame, InterruptionFrame, OutputAudioRawFrame,
                                    OutputTransportMessageUrgentFrame, StartFrame, TranscriptionFrame,
@@ -29,13 +32,52 @@ from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams, FastAPI
 from pipecat.utils.time import time_now_iso8601
 from pipecat.workers.runner import WorkerRunner
 
+from . import safety
 from .conversation import Call
+from .words import yes_no
+
+log = logging.getLogger("uvicorn.error")
 
 MIC_RATE, SPEAKER_RATE = 16000, 24000
 DEFAULT_VOICE = "kavya_hi_conversational"
 PAUSE_SECS = 0.9        # how long a pause ends a sentence; elderly callers speak slowly
-NOISE_SECS = 2.5        # interrupted, but no words came: carry on speaking
+NOISE_SECS = 1.5        # interrupted, but no words came: carry on speaking
+LONG_SECS = 12.0        # unbroken voice with no words yet, such as a television: stop waiting
+HEAR_LEVEL = 300        # loudness (RMS of 16-bit audio) below which a voice is treated as far away
+STOP_LEVEL = 600        # the agent stops only for a voice at least this loud ...
+STOP_SECS = 0.45        # ... that has gone on this long, almost without a break
 SILENCE_SECS = 9.0      # no words for this long after the agent stops
+
+
+class CallerVAD(SileroVADAnalyzer):
+    """Voice detection that ignores far-away voices and knows real speech from a blip."""
+
+    def __init__(self):
+        super().__init__(params=VADParams(stop_secs=PAUSE_SECS, min_volume=0))
+        self.levels, self.voiced = deque(maxlen=4), deque(maxlen=20)   # 32 ms each
+        self.sustained, self.loudest = False, 0
+
+    def voice_confidence(self, buffer) -> float:
+        confidence = float(np.ravel(super().voice_confidence(buffer))[0])
+        samples = np.frombuffer(buffer, np.int16).astype(float)
+        self.levels.append(float(np.sqrt(np.mean(samples ** 2))))
+        level = max(self.levels)
+        if level < HEAR_LEVEL:
+            confidence = 0.0
+        voiced = confidence >= self.params.confidence
+        self.voiced.append(voiced and level >= STOP_LEVEL)
+        if voiced:
+            self.loudest = max(self.loudest, int(level))
+        if sum(self.voiced) * 0.032 >= STOP_SECS - 0.01:
+            self.sustained = True
+        return confidence
+
+    def _run_analyzer(self, buffer: bytes) -> VADState:
+        state = super()._run_analyzer(buffer)
+        if state == VADState.QUIET:
+            self.sustained, self.loudest = False, 0
+            self.voiced.clear()
+        return state
 
 
 class SarvamStreamTTS(TTSService):
@@ -96,6 +138,9 @@ def available() -> bool:
     return bool(os.environ.get("SARVAM_API_KEY", "").strip())
 
 
+TYPED = "typed"
+
+
 class BrowserSerializer(FrameSerializer):
     """Binary messages are 16-bit mono audio; text messages are JSON."""
 
@@ -116,23 +161,27 @@ class BrowserSerializer(FrameSerializer):
             text = json.loads(data)["say"]      # typing still works during a voice call
         except (ValueError, KeyError, TypeError):
             return []
-        return [TranscriptionFrame(text[:500], "", time_now_iso8601())] if isinstance(text, str) else []
+        return [TranscriptionFrame(text[:500], TYPED, time_now_iso8601())] if isinstance(text, str) else []
 
 
 class CallProcessor(FrameProcessor):
     """Feeds recognised words to the Call and speaks its replies, one turn at a time."""
 
-    def __init__(self, call: Call, snapshot: Callable[[Call, str], dict], silence_secs=SILENCE_SECS):
+    def __init__(self, call: Call, snapshot: Callable[[Call, str], dict], vad: CallerVAD,
+                 silence_secs=SILENCE_SECS):
         super().__init__()
+        self.vad = vad
         self.call, self.snapshot, self.silence_secs = call, snapshot, silence_secs
         self.turns: asyncio.Queue = asyncio.Queue()
         self.worker = self.timer = None
         self.replying = self.audible = self.caller_speaking = self.cut_off = False
+        self.sustained = self.stop_asked = False    # about the caller's latest sound
+        self.resumed = False                        # this reply was already repeated after noise
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         if isinstance(frame, TranscriptionFrame):
-            self.turns.put_nowait(("heard", frame.text))
+            self.turns.put_nowait(("typed" if frame.user_id == TYPED else "heard", frame.text))
             return
         await self.push_frame(frame, direction)
         if isinstance(frame, StartFrame):
@@ -145,13 +194,20 @@ class CallProcessor(FrameProcessor):
             if self.audible:        # otherwise it is a late notice about an earlier reply
                 self.replying = self.audible = False
                 await self._start_timer()
+        elif isinstance(frame, InputAudioRawFrame):
+            if self.caller_speaking and self.vad.sustained:
+                self.sustained = True
+                # After one false stop, only recognised words may stop this reply again.
+                if self.replying and not self.resumed and not self.stop_asked:
+                    self.stop_asked = True
+                    self.turns.put_nowait(("stop", ""))
         elif isinstance(frame, VADUserStartedSpeakingFrame):
-            self.caller_speaking = True
-            await self._stop_timer()
-            if self.replying:       # stop and listen at once
-                self.turns.put_nowait(("stop", ""))
+            self.caller_speaking, self.sustained = True, False
+            await self._start_timer()
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
             self.caller_speaking = False
+            log.info("voice: sound ended, %s, agent %s", "speech" if self.sustained else "short or quiet",
+                     "speaking" if self.replying else "listening")
             await self._start_timer()
 
     def speech_failed(self):
@@ -162,17 +218,22 @@ class CallProcessor(FrameProcessor):
             kind, text = await self.turns.get()
             await self._stop_timer()
             if kind == "stop":
+                self.stop_asked = False
                 if self.replying:
+                    log.info("voice: agent stopped to listen, loudness %d", self.vad.loudest)
                     await self._stop_speaking()
                     self.cut_off = True
+                await self._start_timer()
                 continue
             if kind == "resume":    # a cough or noise: say the last reply again
                 await self._speak(self.call.last_reply)
+                self.resumed = True
                 continue
             if kind == "start":
                 reply = self.call.start()
-            elif kind == "heard":
-                if not text.strip():
+            elif kind in ("heard", "typed"):
+                if not text.strip() or (kind == "heard" and self._ignorable(text)):
+                    await self._start_timer()
                     continue
                 if self.replying:
                     await self._stop_speaking()
@@ -186,8 +247,13 @@ class CallProcessor(FrameProcessor):
             await self._speak(reply)
         await self.push_frame(EndWorkerFrame())     # after the last words are spoken
 
+    def _ignorable(self, text) -> bool:
+        """A blip while the agent talks. Speech recognition turns coughs and hums into "yes"."""
+        return (self.replying and not self.sustained and not safety.screen(text)
+                and yes_no(text) != "no")
+
     async def _speak(self, reply):
-        self.replying, self.audible, self.cut_off = True, False, False
+        self.replying, self.audible, self.cut_off, self.resumed = True, False, False, False
         await self.push_frame(TTSSpeakFrame(reply))
 
     async def _stop_speaking(self):
@@ -199,7 +265,7 @@ class CallProcessor(FrameProcessor):
 
     async def _start_timer(self):
         await self._stop_timer()
-        if not (self.replying or self.caller_speaking or self.call.ended):
+        if not (self.replying or self.call.ended):
             self.timer = self.create_task(self._wait_for_words())
 
     async def _stop_timer(self):
@@ -209,7 +275,8 @@ class CallProcessor(FrameProcessor):
 
     async def _wait_for_words(self):
         cut_off = self.cut_off
-        await asyncio.sleep(NOISE_SECS if cut_off else self.silence_secs)
+        await asyncio.sleep(LONG_SECS if self.caller_speaking else
+                            NOISE_SECS if cut_off else self.silence_secs)
         self.timer = None
         self.turns.put_nowait(("resume" if cut_off else "silence", ""))
 
@@ -227,8 +294,9 @@ async def run(websocket: WebSocket, call: Call, snapshot, speech=sarvam,
     transport = FastAPIWebsocketTransport(websocket=websocket, params=FastAPIWebsocketParams(
         audio_in_enabled=True, audio_out_enabled=True, serializer=BrowserSerializer()))
     stt, tts = speech(list(hints))
-    processor = CallProcessor(call, snapshot, silence_secs)
-    vad = VADProcessor(vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=PAUSE_SECS)))
+    analyzer = CallerVAD()
+    processor = CallProcessor(call, snapshot, analyzer, silence_secs)
+    vad = VADProcessor(vad_analyzer=analyzer)
     worker = PipelineWorker(
         Pipeline([transport.input(), vad, stt, processor, tts, transport.output()]),
         params=PipelineParams(audio_in_sample_rate=MIC_RATE, audio_out_sample_rate=SPEAKER_RATE),

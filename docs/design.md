@@ -37,8 +37,9 @@ spoken, so a wrong answer can misroute a call but cannot invent advice.
 
 - Local village names are given to Sarvam as hints; without them ओरमांझी was misheard.
 - A 0.9 second pause ends a sentence, because elderly callers speak slowly.
-- The agent stops as soon as the caller makes a sound. If no words follow, such as after a
-  cough, it says the last reply again.
+- The agent stops talking after about half a second of clear, near speech. Coughs, knocks and distant
+  voices are ignored. If it stops and no words follow, it repeats itself once and then only words stop it.
+- A short "yes" while the agent is talking is ignored, because speech recognition hears coughs as "yes".
 - 9 seconds of silence repeats the last question; the second time, a person takes over.
 - If speech fails, words may have been lost, so the call goes to a person.
 - Replies are sent to Sarvam word for word. How it pronounces medicine names, doses and
