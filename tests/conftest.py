@@ -11,6 +11,12 @@ from app.tools import Tools
 NOW = datetime(2026, 12, 28, 9, 0, tzinfo=IST)  # a Monday
 
 
+@pytest.fixture(autouse=True)
+def no_real_services(monkeypatch):
+    for name in ("GEMINI_API_KEY", "AGENT_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def db():
     database = Database()

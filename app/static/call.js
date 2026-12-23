@@ -92,9 +92,12 @@ await act(async () => {
     if (row) $("phone").value = row.phone;
   }
   who();
-  if ((await api("voice")).available) $("speak").dataset.ready = "1";
+  const services = await api("voice");
+  if (services.available) $("speak").dataset.ready = "1";
   $("speak").checked = !!$("speak").dataset.ready;
   $("voicenote").textContent = $("speak").checked
     ? "Speaking sends your voice to Sarvam. Do not use real patient details."
     : "To speak instead of typing, add a Sarvam key. The README explains how.";
+  $("voicenote").textContent += services.gemini ? " What the caller says also goes to Google Gemini, except names and identity answers."
+    : " Gemini is off, so simple keyword rules are used.";
 });

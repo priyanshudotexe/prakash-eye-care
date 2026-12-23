@@ -21,7 +21,7 @@ from .conversation import Call
 from .db import Database
 from .seed import seed
 from .tools import Tools
-from .understanding import Understander
+from .understanding import Understander, gemini_ready
 
 STATIC = Path(__file__).parent / "static"
 
@@ -131,7 +131,7 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
 
     @app.get("/api/voice")
     async def voice_status():
-        return {"available": bool(speech) or voice.available()}
+        return {"available": bool(speech) or voice.available(), "gemini": gemini_ready()}
 
     @app.websocket("/api/voice")
     async def voice_call(ws: WebSocket, phone: str = "", outbound: int | None = None):

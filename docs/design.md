@@ -12,7 +12,7 @@
 
     caller's words
       -> safety screen (plain code, always first)
-      -> understanding (ADK agent; mocked Gemini in the demo)
+      -> understanding (ADK agent with Gemini, or keyword rules without a key)
       -> conversation rules (plain code; decide the next step)
       -> tools (plain code; enforce verification, consent and surgery rules)
       -> reply (fixed templates, approved playbooks, approved prescriptions)
@@ -20,12 +20,21 @@
 The model returns only a structured intent. It has no tools and its text is never
 spoken, so a wrong answer can misroute a call but cannot invent advice.
 
+## Gemini
+
+- Gemini only labels what the caller means. It never writes anything the caller hears.
+- Emergency words are caught by plain code first. Gemini can add a symptom, never remove one.
+- Names, villages and birth years are matched by code and are not sent to Google.
+- If Gemini fails or takes over 3 seconds, the keyword rules answer instead.
+- If Gemini and the rules disagree on yes or no, the agent asks again.
+- `python -m tests.check_gemini` tries real sentences. It needs a key and uses a little quota.
+
 ## What is mocked
 
 | Real service | Demo stand-in | Where to swap |
 |---|---|---|
 | Google Calendar | `MockGoogleCalendar`, events in SQLite | `app/calendar.py` |
-| Gemini | `MockGemini`, keyword rules behind a real ADK agent | `app/understanding.py` |
+| Gemini, until a key is added | `MockGemini`, keyword rules behind a real ADK agent | `app/understanding.py` |
 | Sarvam speech | Real when a key is set, otherwise typed text | `app/voice.py` |
 | OCR | Sample prescription text; the parser is real | `app/prescriptions.py` |
 | Phone provider | The call page | `app/server.py` |
