@@ -7,7 +7,7 @@ import pytest
 from google.adk.models import BaseLlm, LlmResponse
 from google.genai import types
 
-from app.understanding import Understander, Understanding
+from app.understanding import Understander, Understanding, by_rules
 from tests.conftest import NOW
 from tests.test_calls import talk
 
@@ -53,7 +53,7 @@ def test_names_and_identity_answers_never_reach_gemini(state):
 
 
 def test_a_disputed_yes_is_not_a_yes():
-    assert ask("नहीं", "confirm", reply='{"answer": "yes"}')[0].answer is None
+    assert ask("नहीं भैया", "confirm", reply='{"answer": "yes"}')[0].answer is None
 
 
 def test_past_dates_are_dropped():
@@ -70,3 +70,39 @@ def test_gemini_can_add_a_red_flag_the_rules_missed(tools):
     canned = Canned(seen=[], reply='{"symptom": "red_flag"}')
     call, _ = talk(tools, "9111", "आँख के सामने पर्दा सा आ गया", brain=Understander(canned))
     assert call.ended
+
+
+@pytest.mark.parametrize("text,answer", [("हाँ, सही है।", "yes"), ("जी नहीं", "no"), ("haan ji", "yes")])
+def test_plain_yes_and_no_do_not_need_gemini(text, answer):
+    found, seen = ask(text, "confirm", reply='{"answer": null}')
+    assert found.answer == answer and seen == []
+
+
+@pytest.mark.parametrize("first", [{"reply": "ERROR"}, {"wait": 5}])
+def test_second_model_answers_when_the_first_fails_or_is_slow(first):
+    one, two = Canned(seen=[], **first), Canned(seen=[], reply='{"intent": "surgery"}')
+    understand = Understander(one, second=two, hedge_secs=0.1)
+    assert asyncio.run(understand("मोतिया बनवाना है", "opening", NOW.date())).intent == "surgery"
+    assert len(one.seen) == len(two.seen) == 1
+
+
+def test_second_model_is_not_asked_when_the_first_is_quick():
+    one, two = Canned(seen=[], reply='{"intent": "opd"}'), Canned(seen=[])
+    asyncio.run(Understander(one, second=two)("साहब हैं", "opening", NOW.date()))
+    assert two.seen == []
+
+
+def test_rules_read_spoken_dates_and_ignore_lengths_of_time():
+    assert by_rules("दो जनवरी को", NOW.date()).date == "2027-01-02"
+    assert by_rules("3 से 4 घंटे लगेंगे", NOW.date()).hour is None
+
+
+@pytest.mark.parametrize("text,answer", [("नहीं, सब ठीक है", "no"), ("सब ठीक है", "no"), ("ठीक है", "no"),
+                                         ("हाँ है", "yes"), ("हाँ ठीक नहीं है", "yes"), ("आँख ठीक नहीं है", "yes"),
+                                         ("ठीक नहीं है", "yes")])
+def test_answers_to_the_eye_question(text, answer):
+    assert by_rules(text, NOW.date(), "screen").answer == answer
+
+
+def test_theek_hai_still_confirms_a_booking():
+    assert by_rules("ठीक है", NOW.date(), "confirm").answer == "yes"

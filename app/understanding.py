@@ -19,7 +19,7 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 from . import safety
-from .words import SURGERY, normalise, words, wordset, yes_no
+from .words import NO, SURGERY, YES, normalise, words, wordset, yes_no
 
 log = logging.getLogger("uvicorn.error")
 logging.getLogger("google_adk").setLevel(logging.CRITICAL)   # its errors can include callers' words
@@ -55,7 +55,8 @@ intent: what the caller wants. Use "unknown" if they only answer the question or
 - stop_calls: stop the hospital from calling them
 - repeat: hear the last thing again
 - goodbye: nothing more is needed
-answer: "yes" or "no" only if they clearly answer what was just asked. Otherwise null.
+answer: "yes" or "no" if they answer what was just asked, also when only implied: "it was last
+month" is yes to having had an operation. Otherwise null.
 date: only if they name a day. Count from today; a weekday means the next one, today included.
 part, hour, minute: only if they name a time. hour is 0-23. The hospital works from 8 in the
 morning, so "3 baje" is 15 and "saadhe das" is 10:30. A length of time is not a time.
@@ -77,7 +78,11 @@ ASKED = {
 }
 # Answers here are a name, village or birth year. They are matched by code, so Gemini never sees them.
 PRIVATE = {"name", "verify"}
-GEMINI = "gemini-3.5-flash-lite"
+# The first was faster in our tests; Google retires it on 7 May 2027 or later. The second is
+# asked as well when the first fails or is slow. Each has its own request limit.
+GEMINI, SECOND = "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"
+HEDGE_SECS = 1.5
+PLAIN = YES | NO | wordset("hai है जी sab सब")      # a bare yes or no does not need Gemini
 
 NUMBERS = {}
 for value, names in enumerate(["ek एक", "do दो", "teen तीन", "char chaar चार", "paanch panch पांच",
@@ -110,6 +115,7 @@ def _date(ws, today: date) -> date | None:
         if w in WEEKDAYS:
             return today + timedelta(days=(WEEKDAYS[w] - today.weekday()) % 7)
     for number, unit in zip(ws, ws[1:]):
+        number = str(NUMBERS.get(number, number))
         if number.isdigit() and unit in MONTHS:
             for year in (today.year, today.year + 1):
                 try:
@@ -127,6 +133,8 @@ def _date(ws, today: date) -> date | None:
 
 def _time(ws, part) -> tuple[int, int] | None:
     """Reads "11 baje", "11:30", "saadhe das", "sava gyarah", "10 bajkar 20 minute"."""
+    if set(ws) & wordset("ghante ghanta घंटे घंटा") and not set(ws) & wordset("baje बजे"):
+        return None     # a length of time
     number = lambda w: int(w) if w.isdigit() else NUMBERS.get(w)
     hour = minute = None
     for i, w in enumerate(ws):
@@ -180,7 +188,16 @@ def _intent(ws) -> Intent:
     return "unknown"
 
 
-def by_rules(text: str, today: date) -> Understanding:
+def _answer(text, ws, asked):
+    fine, yes = wordset("theek thik ठीक"), wordset("haan han haa ha yes हां हा")
+    if asked == "screen" and any(a in fine and b in NO for a, b in zip(ws, ws[1:])):
+        return "yes"    # "theek nahi hai": there is a problem
+    if asked == "screen" and set(ws) & fine and not set(ws) & yes:
+        return "no"     # "nahi, sab theek hai": no eye problem
+    return yes_no(text)
+
+
+def by_rules(text: str, today: date, asked: str = "") -> Understanding:
     ws = words(text)
     found, joined = set(ws), " " + " ".join(ws) + " "
     part = "morning" if found & wordset("subah सुबह morning") else (
@@ -188,7 +205,7 @@ def by_rules(text: str, today: date) -> Understanding:
     day, clock = _date(ws, today), _time(ws, part)
     any_time = bool(found & wordset("jaldi जल्दी pehla pehle पहला पहले")) or any(
         f" {normalise(p)} " in joined for p in ("koi bhi", "kabhi bhi", "कोई भी", "कभी भी"))
-    return Understanding(intent=_intent(ws), answer=yes_no(text), part=part, any_time=any_time,
+    return Understanding(intent=_intent(ws), answer=_answer(text, ws, asked), part=part, any_time=any_time,
                          hour=clock and clock[0], minute=clock and clock[1],
                          date=day.isoformat() if day else None, symptom=safety.screen(text))
 
@@ -199,7 +216,8 @@ class MockGemini(BaseLlm):
 
     async def generate_content_async(self, llm_request, stream=False):
         ask = json.loads(llm_request.contents[-1].parts[0].text)
-        result = by_rules(ask["caller_said"], date.fromisoformat(ask["today"]))
+        asked = next((k for k, q in ASKED.items() if q == ask["hospital_asked"]), "")
+        result = by_rules(ask["caller_said"], date.fromisoformat(ask["today"]), asked)
         yield LlmResponse(
             content=types.Content(role="model", parts=[types.Part(text=result.model_dump_json())]),
             usage_metadata=types.GenerateContentResponseUsageMetadata(
@@ -213,23 +231,28 @@ def gemini_ready() -> bool:
 class Understander:
     """Uses Gemini when there is a key. The keyword rules cover every failure."""
 
-    def __init__(self, model=None, timeout=3):
-        config = None
+    def __init__(self, model=None, timeout=4, second=None, hedge_secs=HEDGE_SECS):
         if not model and gemini_ready():
-            model = os.environ.get("AGENT_MODEL", "").strip() or GEMINI
+            model, second = os.environ.get("AGENT_MODEL", "").strip() or GEMINI, SECOND
+        self.runners = [self._runner(m) for m in (model or MockGemini(), second) if m]
+        self.timeout, self.hedge_secs = timeout, hedge_secs
+
+    @staticmethod
+    def _runner(model):
+        config = None
+        if isinstance(model, str):
             config = types.GenerateContentConfig(thinking_config=types.ThinkingConfig(
                 thinking_level="minimal" if "lite" in model else "low"))
-        agent = LlmAgent(name="understanding", model=model or MockGemini(), instruction=INSTRUCTION,
-                         output_schema=Understanding, include_contents="none",
-                         generate_content_config=config)
-        self.runner, self.timeout = InMemoryRunner(agent=agent), timeout
+        return InMemoryRunner(agent=LlmAgent(
+            name="understanding", model=model, instruction=INSTRUCTION, output_schema=Understanding,
+            include_contents="none", generate_content_config=config))
 
     async def __call__(self, text: str, expecting: str, today: date) -> Understanding:
-        rules = by_rules(text, today)
-        if expecting in PRIVATE:
+        rules = by_rules(text, today, expecting)
+        if expecting in PRIVATE or (rules.answer and set(words(text)) <= PLAIN):
             return rules
         try:
-            found = await asyncio.wait_for(self._ask(text, expecting, today), self.timeout)
+            found = await asyncio.wait_for(self._first_answer(text, expecting, today), self.timeout)
             if found.date and date.fromisoformat(found.date) < today:
                 found.date = None
         except Exception as error:      # never log the message: it can contain the caller's words
@@ -240,15 +263,34 @@ class Understander:
             found.answer = None         # they disagree, so ask again rather than guess
         return found
 
-    async def _ask(self, text, expecting, today):
-        sessions, app, sid = self.runner.session_service, self.runner.app_name, uuid4().hex
+    async def _first_answer(self, *ask) -> Understanding:
+        """Asks the second model too if the first fails or is slow, and uses the first good reply."""
+        running, waiting = set(), list(self.runners)
+        try:
+            while True:
+                if waiting:
+                    running.add(asyncio.create_task(self._ask(waiting.pop(0), *ask)))
+                done, running = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED,
+                                                   timeout=self.hedge_secs if waiting else None)
+                for task in done:
+                    if not task.exception():
+                        return task.result()
+                if not running and not waiting:
+                    raise done.pop().exception()
+        finally:
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
+
+    async def _ask(self, runner, text, expecting, today):
+        sessions, app, sid = runner.session_service, runner.app_name, uuid4().hex
         await sessions.create_session(app_name=app, user_id="caller", session_id=sid)
         try:
             ask = json.dumps({"today": today.isoformat(), "weekday": today.strftime("%A"),
                               "hospital_asked": ASKED.get(expecting, expecting),
                               "caller_said": text}, ensure_ascii=False)
             reply = ""
-            async for event in self.runner.run_async(
+            async for event in runner.run_async(
                     user_id="caller", session_id=sid,
                     new_message=types.Content(role="user", parts=[types.Part(text=ask)])):
                 if event.is_final_response() and event.content and event.content.parts:

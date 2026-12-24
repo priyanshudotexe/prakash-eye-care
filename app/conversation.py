@@ -361,6 +361,9 @@ class Call:
         return question
 
     def _name(self, text, u):
+        if u.date or u.hour is not None:    # changing the time instead of giving a name
+            self.state = "choose"
+            return self._choose(text, u)
         kept = [w for w in text.replace("।", " ").replace(".", " ").split()
                 if normalise(w.strip(",?!")) not in NAME_FILLER | YES | NO]
         if not 1 <= len(kept) <= 5 or any(c.isdigit() for c in text) or u.intent != "unknown":
@@ -389,6 +392,8 @@ class Call:
                 self.name = None
                 return self._ask("name", NAME_Q)
             return self._ask("choose", "ठीक है, बुक नहीं किया। आपको कौन सा दिन या समय चाहिए?")
+        if set(words(text)) & wordset("naam name नाम") and not (self.patient or self.booking_for):
+            return self._name(text, u)      # correcting the name
         if u.answer != "yes":
             return None
         person = self.patient or self.booking_for

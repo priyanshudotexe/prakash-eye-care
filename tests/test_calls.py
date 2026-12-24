@@ -303,3 +303,10 @@ def test_stray_talk_is_not_saved_as_a_name(tools):
 def test_asking_again_does_not_repeat_the_introduction(tools):
     _, r = talk(tools, "9111", "रातू।")
     assert r[-1] == "माफ़ कीजिए, समझ नहीं आया। आज मैं आपकी कैसे सहायता कर सकती हूँ?"
+
+
+def test_a_time_is_not_saved_as_a_name(tools):
+    call, r = talk(tools, "9111", "appointment chahiye", "nahi", "11 baje", "पाँच बजे कर दीजिए")
+    assert call.name is None and call.slot.hour == 17 and r[-1].endswith("मरीज़ का पूरा नाम बताइए।")
+    call, r = talk(tools, "9111", "appointment chahiye", "nahi", "11 baje", "राम", "मेरा नाम रतन देवी है")
+    assert "रतन देवी जी" in r[-1] and "11 बजे" in r[-1]

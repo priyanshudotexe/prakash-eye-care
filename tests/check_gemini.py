@@ -1,5 +1,9 @@
-"""Tries sentences against the real Gemini. Run by hand: python -m tests.check_gemini"""
+"""Tries sentences against the real Gemini. Run by hand: python -m tests.check_gemini [first] [last]
+
+Waits between sentences, because the free plan allows only a few requests a minute.
+"""
 import asyncio
+import sys
 import time
 
 from dotenv import load_dotenv
@@ -37,9 +41,9 @@ CASES = [
 ]
 
 
-async def main():
+async def main(cases):
     understand, today, right, rules_right, times = Understander(timeout=20), NOW.date(), 0, 0, []
-    for state, text, want in CASES:
+    for state, text, want in cases:
         began = time.time()
         found = await understand(text, state, today)
         times.append(time.time() - began)
@@ -50,11 +54,13 @@ async def main():
         rules_right += all(rules[k] == v for k, v in want.items())
         print("ok  " if ok else "MISS", f"{times[-1]:.1f}s", state, "|", text, "|",
               "" if ok else {k: got[k] for k in want}, flush=True)
+        await asyncio.sleep(max(0, 4.5 - times[-1]))
     times.sort()
-    print(f"Gemini {right}/{len(CASES)}, keyword rules alone {rules_right}/{len(CASES)}, "
+    print(f"Gemini {right}/{len(cases)}, keyword rules alone {rules_right}/{len(cases)}, "
           f"typical {times[len(times) // 2]:.1f}s, slowest {times[-1]:.1f}s")
 
 
 if __name__ == "__main__":
     load_dotenv()
-    asyncio.run(main())
+    first, last = (int(a) for a in (sys.argv[1:] + ["0", str(len(CASES))][len(sys.argv) - 1:])[:2])
+    asyncio.run(main(CASES[first:last]))
