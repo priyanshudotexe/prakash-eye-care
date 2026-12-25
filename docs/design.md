@@ -25,8 +25,8 @@ spoken, so a wrong answer can misroute a call but cannot invent advice.
 - Gemini only labels what the caller means. It never writes anything the caller hears.
 - Emergency words are caught by plain code first. Gemini can add a symptom, never remove one.
 - Names, villages and birth years are matched by code and are not sent to Google.
-- Gemini 3.1 Flash-Lite is asked first. If it fails or takes over 1.5 seconds, 3.5 Flash-Lite is
-  asked too, and the first good reply is used.
+- Gemini 3.1 and 3.5 Flash-Lite are asked at the same time and the first good reply is used,
+  because either one sometimes takes over 5 seconds.
 - If neither answers within 4 seconds, the keyword rules answer instead.
 - If Gemini and the rules disagree on yes or no, the agent asks again.
 - A bare "yes" or "no" skips Gemini. The free plan allows 15 requests a minute.

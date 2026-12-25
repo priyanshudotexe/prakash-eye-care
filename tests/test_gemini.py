@@ -88,7 +88,7 @@ def test_second_model_answers_when_the_first_fails_or_is_slow(first):
 
 def test_second_model_is_not_asked_when_the_first_is_quick():
     one, two = Canned(seen=[], reply='{"intent": "opd"}'), Canned(seen=[])
-    asyncio.run(Understander(one, second=two)("साहब हैं", "opening", NOW.date()))
+    asyncio.run(Understander(one, second=two, hedge_secs=1)("साहब हैं", "opening", NOW.date()))
     assert two.seen == []
 
 

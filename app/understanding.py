@@ -78,10 +78,11 @@ ASKED = {
 }
 # Answers here are a name, village or birth year. They are matched by code, so Gemini never sees them.
 PRIVATE = {"name", "verify"}
-# The first was faster in our tests; Google retires it on 7 May 2027 or later. The second is
-# asked as well when the first fails or is slow. Each has its own request limit.
+# Google sometimes takes 5 seconds or more over a short sentence, but rarely in both models at
+# once, so both are asked together. Each has its own request limit. Google retires 3.1 on
+# 7 May 2027 or later.
 GEMINI, SECOND = "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"
-HEDGE_SECS = 1.5
+HEDGE_SECS = 0      # how long to wait before asking the second model
 PLAIN = YES | NO | wordset("hai है जी sab सब")      # a bare yes or no does not need Gemini
 
 NUMBERS = {}
@@ -264,7 +265,7 @@ class Understander:
         return found
 
     async def _first_answer(self, *ask) -> Understanding:
-        """Asks the second model too if the first fails or is slow, and uses the first good reply."""
+        """Asks the models hedge_secs apart, or sooner if one fails, and uses the first good reply."""
         running, waiting = set(), list(self.runners)
         try:
             while True:
