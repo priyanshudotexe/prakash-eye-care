@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 
 from .calendar import Calendar
-from .config import now_ist
+from .config import FOLLOW_UP_MARGIN_DAYS, now_ist
 from .db import Database
 from .words import says_name
 
@@ -33,16 +33,23 @@ class Tools:
                 if not patient or not patient["surgery_advised"]:
                     raise NotAllowed("surgery needs a verified patient with surgery advised")
             event = self.calendar.add_booking(kind, start, f"{kind}: {name}")
-            appointment = self.db.run(
-                "INSERT INTO appointments (patient_id,name,phone,type,start,event_id,booked_by,"
-                "created_at) VALUES (?,?,?,?,?,?,?,?)", patient_id, name, phone, kind,
-                start.isoformat(), event, by, self.clock().isoformat())
-            if kind == "Cataract":
-                self.db.run("UPDATE patients SET surgery_advised=0 WHERE id=?", patient_id)
-            elif patient_id:
-                self.db.run("UPDATE follow_ups SET status='booked' WHERE patient_id=? AND"
-                            " status='due' AND due_date<=?", patient_id,
-                            (start.date() + timedelta(days=7)).isoformat())
+            try:
+                return self._record(kind, start, name, phone, patient_id, by, event)
+            except BaseException:       # an outside calendar does not undo itself
+                self.calendar.remove_booking(event)
+                raise
+
+    def _record(self, kind, start, name, phone, patient_id, by, event) -> int:
+        appointment = self.db.run(
+            "INSERT INTO appointments (patient_id,name,phone,type,start,event_id,booked_by,"
+            "created_at) VALUES (?,?,?,?,?,?,?,?)", patient_id, name, phone, kind,
+            start.isoformat(), event, by, self.clock().isoformat())
+        if kind == "Cataract":
+            self.db.run("UPDATE patients SET surgery_advised=0 WHERE id=?", patient_id)
+        elif patient_id:
+            self.db.run("UPDATE follow_ups SET status='booked' WHERE patient_id=? AND"
+                        " status='due' AND due_date<=?", patient_id,
+                        (start.date() + timedelta(days=FOLLOW_UP_MARGIN_DAYS)).isoformat())
         return appointment
 
     def get_followup(self, patient_id) -> dict | None:

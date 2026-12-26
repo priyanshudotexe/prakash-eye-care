@@ -9,12 +9,12 @@ from tests.conftest import NOW
 
 @pytest.fixture
 def client():
-    with TestClient(create_app(":memory:", lambda: NOW), base_url="http://localhost") as c:
+    with TestClient(create_app(":memory:", lambda: NOW, login=False), base_url="http://localhost") as c:
         yield c
 
 
 def test_pages_load(client):
-    for path in ("/", "/staff", "/static/call.js", "/static/staff.js"):
+    for path in ("/", "/staff", "/patients", "/results", "/static/call.js", "/static/staff.js"):
         assert client.get(path).status_code == 200
 
 

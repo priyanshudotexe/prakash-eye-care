@@ -60,9 +60,14 @@ def problems(items: list[dict]) -> list[str]:
 
 def add_scan(db, patient_id, document, now, ocr=MockOCR()) -> int:
     text = ocr.read(document)
+    return add_items(db, patient_id, text, parse(text), now)
+
+
+def add_items(db, patient_id, text, items, now) -> int:
+    """Always waits for staff, whoever or whatever read it."""
     return db.run("INSERT INTO prescriptions (patient_id,raw_text,items,scanned_at)"
                   " VALUES (?,?,?,?)", patient_id, text,
-                  json.dumps(parse(text), ensure_ascii=False), now.isoformat())
+                  json.dumps(items, ensure_ascii=False), now.isoformat())
 
 
 def approve(db, scan_id, items, by, now) -> list[str]:

@@ -7,7 +7,9 @@ from .config import IST
 from .db import Database
 
 
-def seed(db: Database, now: datetime):
+def seed(db: Database, now: datetime, demo=True):
+    if not demo:
+        return playbooks.load_defaults(db, "", approved=False)
     if db.one("SELECT 1 FROM patients"):
         return
     today = now.date()

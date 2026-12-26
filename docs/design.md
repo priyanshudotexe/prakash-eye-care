@@ -48,10 +48,10 @@ time, twice if needed, and then hands over. It only repeats what staff approved.
 
 | Real service | Demo stand-in | Where to swap |
 |---|---|---|
-| Google Calendar | `MockGoogleCalendar`, events in SQLite | `app/calendar.py` |
+| Google Calendar, until it is set up | `MockGoogleCalendar`, events in SQLite | `app/google_calendar.py` |
 | Gemini, until a key is added | `MockGemini`, keyword rules behind a real ADK agent | `app/understanding.py` |
 | Sarvam speech | Real when a key is set, otherwise typed text | `app/voice.py` |
-| OCR | Sample prescription text; the parser is real | `app/prescriptions.py` |
+| Scanner, unless `SCAN_WITH_GEMINI=1` | Typed prescription text; the parser is real | `app/scanner.py` |
 | Phone provider | The call page | `app/server.py` |
 
 ## Speech
@@ -80,7 +80,8 @@ time, twice if needed, and then hands over. It only repeats what staff approved.
 - Trouble seeing far or near things, if not sudden, leads to a consultation, not an
   emergency transfer. The doctor must confirm this.
 - Red flags and playbook wording are placeholders, **not approved by a doctor**.
-- The staff page has no login, so the server listens only on this computer.
+- Every page needs a login. There is no HTTPS, so the server still listens only on this computer.
 
-With the real Google Calendar, re-check the slot just before writing: Google does not
-offer the all-or-nothing booking the mock gets from the database.
+With the real Google Calendar the slot is checked again just before writing, but Google does not offer the
+all-or-nothing booking the mock gets from the database. An event added in that moment can still clash.
+See [the clinic v2 design](superpowers/specs/2026-12-26-clinic-v2-design.md) for login, records and results.

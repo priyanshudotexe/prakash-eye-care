@@ -1,0 +1,10 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in - Prakash Eye Care</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/static/style.css">
+<header><strong>Prakash Eye Care</strong></header>
+<main class="narrow"><section><h1>Sign in</h1><p id="problem" role="alert"></p>
+<form id="form" class="stack"><label>Username <input id="username" autocomplete="username" autocapitalize="none" required></label>
+<label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+<button class="main">Sign in</button></form>
+<p class="soft" id="none" hidden>There are no accounts yet. Make the first one on this computer:<br>
+<code>.venv/bin/python -m app.accounts add yourname --name "Your Name" --role doctor</code></p>
+</section></main><script type="module" src="/static/login.js"></script></html>
