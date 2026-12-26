@@ -26,7 +26,8 @@ def quieter(pcm, by):
 
 @contextlib.asynccontextmanager
 async def serving(speech, silence_secs=9.0):
-    server = uvicorn.Server(uvicorn.Config(create_app(":memory:", lambda: NOW, speech, silence_secs),
+    server = uvicorn.Server(uvicorn.Config(create_app(":memory:", lambda: NOW, speech, silence_secs,
+                                                      login=False),
                                            port=0, log_level="warning"))
     task = asyncio.create_task(server.serve())
     while not server.started:

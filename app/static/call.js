@@ -1,4 +1,4 @@
-import { $, api, el } from "./common.js";
+import { $, api, el, header } from "./common.js";
 import { voiceCall } from "./voice.js";
 const LINES = ["haan", "nahi", "appointment chahiye", "subah 11 baje", "koi bhi samay", "motiyabind ka operation karana hai",
   "agli jaanch kab hai", "mera parcha samjhao", "aankh mein jalan hai", "achanak dikhai nahi de raha",
@@ -79,6 +79,7 @@ $("phone").onchange = who;
 $("chips").append(...LINES.map(t => el("button", { type: "button", textContent: t, onclick: () => say(t) })));
 window.speechSynthesis?.addEventListener("voiceschanged", checkVoice);
 checkVoice(); controls();
+header();
 await act(async () => {
   patients = await api("demo-patients");
   $("phone").append(el("option", { value: "9111111111", textContent: "New caller (9111111111)" }),

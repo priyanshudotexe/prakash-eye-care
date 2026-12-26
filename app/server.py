@@ -1,4 +1,4 @@
-"""Demo web server. No login, so it must only listen on this computer."""
+"""Web server for staff and the call page. It must only listen on this computer: there is no HTTPS."""
 import asyncio
 import json
 import os
@@ -8,13 +8,13 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, WebSocket
+from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import prescriptions, scheduler, voice
+from . import auth, prescriptions, scheduler, voice
 from .calendar import MockGoogleCalendar
 from .config import POST_SURGERY_DAYS, now_ist
 from .conversation import Call
@@ -24,6 +24,11 @@ from .tools import Tools
 from .understanding import Understander, gemini_ready
 
 STATIC = Path(__file__).parent / "static"
+
+
+class Login(BaseModel):
+    username: str = Field(max_length=100)
+    password: str = Field(max_length=200)
 
 
 class NewCall(BaseModel):
@@ -55,8 +60,9 @@ class Approval(BaseModel):
     items: list[Item]
 
 
-def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILENCE_SECS) -> FastAPI:
-    """speech replaces Sarvam in tests."""
+def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILENCE_SECS,
+               login=True) -> FastAPI:
+    """speech replaces Sarvam in tests. login=False is only for tests with made-up patients."""
     db = Database(db_path or os.environ.get("DB_PATH", "demo.db"))
     fresh = not db.one("SELECT 1 FROM patients")
     seed(db, clock())
@@ -65,6 +71,7 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
     db.run("UPDATE outbound_calls SET status='retry' WHERE status='calling'")
     db.run("UPDATE call_log SET outcome='dropped' WHERE outcome='in_progress'")
     tools, understand = Tools(db, MockGoogleCalendar(db), clock), Understander()
+    accounts = auth.Accounts(db, clock)
     calls: dict[str, Call] = {}
     locks: dict[str, asyncio.Lock] = {}
 
@@ -79,7 +86,30 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
         yield
         task.cancel()
 
-    app = FastAPI(title="Prakash Eye Care demo", lifespan=lifespan)
+    app = FastAPI(title="Prakash Eye Care", lifespan=lifespan)
+
+    def signed_in(connection):
+        return accounts.who(connection.cookies.get(auth.COOKIE)) if login else auth.DEMO_USER
+
+    def same_site(connection):
+        origin = connection.headers.get("origin")
+        return origin is None or origin.split("//")[-1] == connection.headers.get("host")
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        path = request.url.path
+        if request.method not in ("GET", "HEAD") and not same_site(request):
+            return JSONResponse({"detail": "This request came from another website."}, 403)
+        request.state.user = signed_in(request)
+        if not request.state.user and path not in ("/login", "/api/login") and not path.startswith("/static/"):
+            if path.startswith("/api/"):
+                return JSONResponse({"detail": "Please sign in."}, 401)
+            return RedirectResponse("/login", 303)
+        response = await call_next(request)
+        if not path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
     # Stops other websites from reaching this server through the browser.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
@@ -103,6 +133,40 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
         if call_id not in calls:
             raise HTTPException(404, "This call has ended.")
         return calls[call_id]
+
+    # ---- signing in
+
+    @app.get("/login")
+    async def login_page():
+        return FileResponse(STATIC / "login.html")
+
+    @app.get("/api/login")
+    async def any_accounts():
+        return {"accounts": bool(db.one("SELECT 1 FROM staff"))}
+
+    @app.post("/api/login")
+    async def sign_in(body: Login, request: Request):
+        try:
+            token = accounts.sign_in(body.username, body.password)
+        except auth.TooManyTries:
+            raise HTTPException(429, f"Too many wrong tries. Wait {auth.LOCK_MINUTES} minutes.")
+        if not token:
+            raise HTTPException(401, "The username or password is wrong.")
+        response = JSONResponse({"ok": True})
+        response.set_cookie(auth.COOKIE, token, max_age=auth.SESSION_HOURS * 3600, httponly=True,
+                            samesite="strict", secure=request.url.scheme == "https")
+        return response
+
+    @app.post("/api/logout")
+    async def sign_out(request: Request):
+        accounts.sign_out(request.cookies.get(auth.COOKIE))
+        response = JSONResponse({"ok": True})
+        response.delete_cookie(auth.COOKIE)
+        return response
+
+    @app.get("/api/me")
+    async def me(request: Request):
+        return {k: request.state.user[k] for k in ("name", "role")}
 
     # ---- calls
 
@@ -136,6 +200,8 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
     @app.websocket("/api/voice")
     async def voice_call(ws: WebSocket, phone: str = "", outbound: int | None = None):
         if ws.headers.get("origin", "").split("//")[-1] != ws.headers.get("host"):
+            return await ws.close(1008)
+        if not signed_in(ws):
             return await ws.close(1008)
         await ws.accept()
         row, why = None, ""
@@ -211,9 +277,9 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
         return {"id": prescriptions.add_scan(db, body.patient_id, body.document, clock())}
 
     @app.post("/api/prescriptions/{scan_id}/approve")
-    async def approve(scan_id: int, body: Approval):
+    async def approve(scan_id: int, body: Approval, request: Request):
         found = prescriptions.approve(db, scan_id, [i.model_dump() for i in body.items],
-                                      "Demo staff", clock())
+                                      request.state.user["name"], clock())
         if found:
             raise HTTPException(422, ". ".join(found))
         return {"ok": True}

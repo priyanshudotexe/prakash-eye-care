@@ -60,6 +60,13 @@ CREATE TABLE IF NOT EXISTS outbound_calls (
   dedupe_key TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'queued',
   attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS staff (
+  id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('staff','doctor')), password TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  key TEXT PRIMARY KEY, staff_id INTEGER NOT NULL REFERENCES staff(id), expires TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 

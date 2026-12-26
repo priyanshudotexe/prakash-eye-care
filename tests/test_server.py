@@ -9,7 +9,7 @@ from tests.conftest import NOW
 
 @pytest.fixture
 def client():
-    with TestClient(create_app(":memory:", lambda: NOW), base_url="http://localhost") as c:
+    with TestClient(create_app(":memory:", lambda: NOW, login=False), base_url="http://localhost") as c:
         yield c
 
 

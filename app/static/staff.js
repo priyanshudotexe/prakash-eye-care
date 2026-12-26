@@ -1,4 +1,4 @@
-import { $, api, el } from "./common.js";
+import { $, api, el, header } from "./common.js";
 const when = iso => new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const plain = s => s.replaceAll("_", " ");
 const button = (text, work, main) => el("button", { textContent: text, className: main ? "main" : "", onclick: () => act(work) });
@@ -58,4 +58,5 @@ async function load() {
 }
 $("jobs").onclick = () => act(async () => { const r = await api("jobs/run", {}); $("found").textContent = `Added ${r.follow_ups} follow-up and ${r.glaucoma} glaucoma calls.`; });
 $("scan").onclick = () => act(() => api("prescriptions", { patient_id: Number($("patient").value), document: $("document").value }));
+const me = await header();
 await act(async () => {});
