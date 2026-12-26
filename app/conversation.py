@@ -5,10 +5,10 @@ from uuid import uuid4
 
 from . import playbooks, prescriptions, safety
 from .calendar import MINUTES, SlotTaken
-from .config import CALLBACK_MINUTES, IST, MAX_ATTEMPTS, POST_SURGERY_DAYS
+from .config import CALLBACK_MINUTES, IST, MAX_ATTEMPTS, POST_SURGERY_DAYS, VISIT_HOURS
 from .speech import say_date, say_range, say_slot, say_time
 from .tools import Tools
-from .understanding import Understanding
+from .understanding import Understanding, relatives
 from .words import NO, SURGERY, YES, normalise, words, wordset
 
 INTRO = "नमस्ते, मैं प्रकाश आई केयर की कंप्यूटर सहायक हूँ। यह कॉल रिकॉर्ड होती है। "
@@ -22,6 +22,8 @@ BOOK_Q = "क्या मैं अपॉइंटमेंट देख दू
 NAME_Q = "मरीज़ का पूरा नाम बताइए।"
 SURGERY_Q = "क्या पिछले कुछ महीनों में आपकी आँख का ऑपरेशन हुआ है?"
 TIME_Q = "आप किस समय आना चाहेंगे?"
+CLEAR_Q, ONE_CLEAR_Q = "क्या दवाइयाँ समझ में आ गईं?", "समझ में आया?"
+VISIT_NOTE = f"अपॉइंटमेंट में {VISIT_HOURS} घंटे तक लग सकते हैं, इसलिए पूरा समय निकालकर आइए।"
 BYE = "धन्यवाद। नमस्ते।"
 NAME_FILLER = wordset("mera meri naam name hai ji main hoon hun patient ka मेरा मेरी नाम है जी मैं हूं मरीज का")
 NOT_NAME = wordset("aur mein isme isko usko yeh woh kya to phir और में इसमें इसको उसको ये यह वो वह क्या तो फिर")
@@ -38,6 +40,11 @@ class Call:
         self.wanted: Understanding | None = None
         self.kind, self.slots, self.slot, self.name = "OPD", [], None, None
         self.symptom_words, self.symptom_seen = "", False
+        self.other = False          # calling for someone who is not the patient on record
+        self.third = False          # the patient is not the one speaking
+        self.not_patient = False    # caller said it is not about the patient on record
+        self.same = False           # caller said it is about the patient on record
+        self.medicines, self.medicine, self.unclear = [], None, 0
         self.last_reply = ""
         self.db.run("INSERT INTO call_log (id,direction,phone,started_at) VALUES (?,?,?,?)",
                     self.id, "out" if outbound else "in", phone, tools.clock().isoformat())
@@ -94,12 +101,15 @@ class Call:
         u = await self.understand(text, self.state, self.tools.clock().date())
         if u.symptom == "red_flag":
             return self._red_flag(text)
+        moved = self._note_whom(u)
         if self.state == "ask_surgery":
             return self._ask_surgery(text, u)
         if self.state == "symptom_detail" and u.answer != "no":
             return self._symptom(text)
         if (level or u.symptom) and not self.symptom_seen:
             return self._symptom(text)
+        if moved:
+            return moved
         if u.intent == "person":
             return self._handover("asked for a person", f"Caller asked for a person: {text}")
         if u.intent == "medicine_question":
@@ -125,6 +135,65 @@ class Call:
             said = said.removeprefix(opener)
         return said
 
+    # ---- who the call is about
+
+    def _note_whom(self, u):
+        """Returns a reply only if the booking under way turns out to be for someone else."""
+        if self.state == "whose" or not u.for_whom:
+            return None
+        before, new_request = self._person(), u.intent != "unknown"
+        if u.for_whom == "self":
+            self.other = self.third = self.not_patient = self.same = False
+        else:
+            self.third = True
+            if new_request or not self.same:
+                self.other, self.not_patient, self.same = True, False, False
+        if new_request:
+            self.name = None
+        if before and self.other and self.state in ("choose", "confirm"):
+            self.name = None
+            if self.kind == "Cataract":     # surgery approval belongs to one patient
+                return self._act(Understanding(intent="surgery"))
+            if self.state == "confirm":
+                return self._ask("name", NAME_Q)
+        return None
+
+    def _person(self) -> dict | None:
+        """The patient on record this call is about, if there is one."""
+        return None if self.other else self.patient or self.booking_for
+
+    def _about(self, text) -> str:
+        """Speaks about the patient, not to them, when someone else is calling. Our own wording only."""
+        if self.third:
+            for mine, theirs in (("आपकी", "मरीज़ की"), ("आपके", "मरीज़ के"), ("आपका", "मरीज़ का"),
+                                 ("अपने गाँव", "मरीज़ के गाँव")):
+                text = text.replace(mine, theirs)
+        return text
+
+    def _act(self, u):
+        """A request that needs the record of a verified caller."""
+        if self.other and self.not_patient:
+            return self._not_on_record(u.intent)
+        if self.other:
+            self.after_verify, self.state = u, "whose"
+            return f"क्या यह {self.patient['name']} जी के बारे में है?"
+        return getattr(self, f"_do_{u.intent}")(u)
+
+    def _whose(self, text, u):
+        if u.answer == "yes":
+            self.other, self.same = False, True
+            return self._act(self.after_verify)
+        if u.answer == "no":
+            self.not_patient = True
+            return self._act(self.after_verify)
+        return None
+
+    def _not_on_record(self, intent):
+        if intent == "surgery":
+            return self._consult_first()
+        self.kind, self.state = "OPD", "offer_booking"
+        return f"दूसरे मरीज़ का रिकॉर्ड मैं इस नंबर से नहीं बता सकती। {BOOK_Q}"
+
     # ---- symptoms
 
     def _red_flag(self, text):
@@ -141,7 +210,7 @@ class Call:
             return self._handover("symptom after surgery", "Number matches a recent surgery patient."
                                   f" Symptom: {text}", "urgent", "red_flag_handover")
         self.state = "ask_surgery"
-        return SURGERY_Q
+        return self._about(SURGERY_Q)
 
     def _post_surgery(self, text):
         return self._handover("symptom after surgery", f"Symptom after surgery: {text}",
@@ -169,7 +238,7 @@ class Call:
         if u.intent == "unknown":
             return MENU_Q if u.answer == "yes" else None
         self.wanted, self.state = u, "screen"
-        return f"ज़रूर। पहले बताइए, {SCREEN_Q}"
+        return f"ज़रूर। पहले बताइए, {self._about(SCREEN_Q)}"
 
     def _screen(self, text, u):
         if u.answer == "no":
@@ -185,7 +254,7 @@ class Call:
             return self._menu_again()
         if u.intent not in ("unknown", "goodbye") and not self.wanted:
             self.wanted = u
-            return f"ज़रूर। पहले बताइए, {SCREEN_Q}"
+            return f"ज़रूर। पहले बताइए, {self._about(SCREEN_Q)}"
         if u.answer == "yes":
             if self.symptom_seen:
                 self.state = "offer_booking"
@@ -203,6 +272,9 @@ class Call:
             return self._end("completed", BYE)
         if u.intent == "unknown":
             return MENU_Q if u.answer == "yes" else None
+        if u.for_whom == "other":       # a different patient, so ask about their eye too
+            self.symptom_seen, self.wanted, self.state = False, u, "screen"
+            return f"ज़रूर। पहले बताइए, {self._about(SCREEN_Q)}"
         return self._route(u)
 
     def _route(self, u):
@@ -211,22 +283,22 @@ class Call:
             self.kind = "OPD"
             return self._offer(u)
         if self.patient:
-            return getattr(self, f"_do_{u.intent}")(u)
+            return self._act(u)
         if self.verify_failures >= 2:
             return self._unverified(u.intent)
         self.after_verify, self.state = u, "verify"
-        return VERIFY_Q
+        return self._about(VERIFY_Q)
 
     def _verify(self, text, u):
         self._log_tool("verify_caller")
         self.patient = self.tools.verify_caller(self.phone, text)
         if self.patient:
             self.db.run("UPDATE call_log SET patient_id=? WHERE id=?", self.patient["id"], self.id)
-            return getattr(self, f"_do_{self.after_verify.intent}")(self.after_verify)
+            return self._act(self.after_verify)
         self.verify_failures += 1
         if self.verify_failures >= 2:
             return self._unverified(self.after_verify.intent)
-        return f"माफ़ कीजिए, यह जानकारी नहीं मिली। {VERIFY_Q}"
+        return f"माफ़ कीजिए, यह जानकारी नहीं मिली। {self._about(VERIFY_Q)}"
 
     def _unverified(self, intent):
         if intent == "surgery":
@@ -252,15 +324,15 @@ class Call:
                              self.tools.clock().isoformat())
         if booked:
             self.state = "menu"
-            return f"आपका अपॉइंटमेंट {say_slot(datetime.fromisoformat(booked['start']))} का है। {MORE_Q}"
+            return self._about("आपका") + f" अपॉइंटमेंट {say_slot(datetime.fromisoformat(booked['start']))} का है। {MORE_Q}"
         self.kind, self.state = "OPD", "offer_booking"
         if not due:
-            return f"आपकी अगली जाँच की तारीख़ दर्ज नहीं है। {BOOK_Q}"
+            return self._about("आपकी") + f" अगली जाँच की तारीख़ दर्ज नहीं है। {BOOK_Q}"
         day = date.fromisoformat(due["due_date"])
         if day >= today:
             self.wanted = Understanding(date=day.isoformat())
-            return f"आपकी अगली जाँच {say_date(day)} को होनी है। {BOOK_Q}"
-        return f"आपकी जाँच {say_date(day)} को होनी थी। {BOOK_Q}"
+            return self._about("आपकी") + f" अगली जाँच {say_date(day)} को होनी है। {BOOK_Q}"
+        return self._about("आपकी") + f" जाँच {say_date(day)} को होनी थी। {BOOK_Q}"
 
     def _do_prescription(self, u):
         self._log_tool("get_prescription")
@@ -268,8 +340,31 @@ class Call:
         if not found:
             return self._handover("prescription not ready", "Caller wants a prescription explained;"
                                   " there is no approved scan.")
-        self.state, self.wanted = "screen", None
-        return f"{prescriptions.explain(found)} {SCREEN_Q}"
+        self.medicines, self.medicine, self.unclear = prescriptions.explain_each(found), None, 0
+        self.state = "medicines"
+        return f"{self._about(prescriptions.explain(found))} {CLEAR_Q}"
+
+    def _medicines(self, text, u):
+        """If the list was not clear, reads one medicine at a time; then a person helps."""
+        if u.intent not in ("unknown", "prescription", "goodbye"):      # a new request
+            self.state, self.wanted = "screen", u
+            return self._about(SCREEN_Q)
+        if u.answer == "yes" or u.intent == "goodbye":
+            if self.medicine is None or self.medicine + 1 == len(self.medicines):
+                self.state, self.wanted = "screen", None
+                return self._about(SCREEN_Q)
+            self.medicine, self.unclear = self.medicine + 1, 0
+        elif u.answer == "no" or u.intent == "prescription":
+            if self.medicine is None:
+                self.medicine = 0
+            else:
+                self.unclear += 1
+                if self.unclear >= 2:
+                    return self._handover("medicine not understood", "Caller did not understand this"
+                                          f" after three readings: {self.medicines[self.medicine]}")
+        else:
+            return None
+        return f"{self.medicines[self.medicine]} {ONE_CLEAR_Q}"
 
     def _offer_booking(self, text, u):
         timed = u.date or u.part or u.any_time or u.hour is not None
@@ -352,7 +447,7 @@ class Call:
 
     def _chosen(self, slot):
         self.slot = slot
-        person = self.patient or self.booking_for
+        person = self._person()
         self.name = person["name"] if person else self.name
         return self._read_back() if self.name else self._ask("name", NAME_Q)
 
@@ -364,8 +459,9 @@ class Call:
         if u.date or u.hour is not None:    # changing the time instead of giving a name
             self.state = "choose"
             return self._choose(text, u)
-        kept = [w for w in text.replace("।", " ").replace(".", " ").split()
-                if normalise(w.strip(",?!")) not in NAME_FILLER | YES | NO]
+        said = text.replace("।", " ").replace(".", " ").split()
+        kin = relatives([normalise(w.strip(",?!")) for w in said])
+        kept = [w for i, w in enumerate(said) if i not in kin and normalise(w.strip(",?!")) not in NAME_FILLER | YES | NO]
         if not 1 <= len(kept) <= 5 or any(c.isdigit() for c in text) or u.intent != "unknown":
             return None
         plain = [normalise(w) for w in kept]
@@ -377,7 +473,8 @@ class Call:
     def _read_back(self):
         self.state = "confirm"
         what = "मोतियाबिंद ऑपरेशन" if self.kind == "Cataract" else "डॉक्टर से मिलने का समय"
-        return f"{self.name} जी, {what}: {say_slot(self.slot)}। सही है?"
+        who = f"मरीज़ {self.name}" if self.third else f"{self.name} जी"
+        return f"{who}, {what}: {say_slot(self.slot)}। सही है?"
 
     def _confirm(self, text, u):
         if u.date or u.part or u.hour is not None:
@@ -388,36 +485,38 @@ class Call:
                 self.state = "choose"
                 return self._choose(text, u)
         if u.answer == "no":
-            if set(words(text)) & wordset("naam name नाम") and not self.patient:
+            if set(words(text)) & wordset("naam name नाम") and not self._person():
                 self.name = None
                 return self._ask("name", NAME_Q)
             return self._ask("choose", "ठीक है, बुक नहीं किया। आपको कौन सा दिन या समय चाहिए?")
-        if set(words(text)) & wordset("naam name नाम") and not (self.patient or self.booking_for):
+        if set(words(text)) & wordset("naam name नाम") and not self._person():
             return self._name(text, u)      # correcting the name
         if u.answer != "yes":
             return None
-        person = self.patient or self.booking_for
+        if not self.name:
+            return self._ask("name", NAME_Q)
+        person = self._person()
         self._log_tool("book_appointment")
         try:
             self.tools.book(self.kind, self.slot, self.name, self.phone, person and person["id"])
         except SlotTaken:
             return f"माफ़ कीजिए, वह समय अभी भर गया। {self._offer(Understanding(date=self.slot.date().isoformat()))}"
         self.db.run("UPDATE call_log SET outcome='booked' WHERE id=?", self.id)
-        if self.outbound:
+        if self.outbound and person:
             self._outbound_status("booked")
         extra = ""
         if self.kind == "Cataract":
             self.patient["surgery_advised"] = 0
-        elif self.patient and self.db.one("SELECT 1 FROM visits WHERE patient_id=? AND"
+        elif person and self.patient and self.db.one("SELECT 1 FROM visits WHERE patient_id=? AND"
                                           " type='surgery'", self.patient["id"]):
             extra = playbooks.get(self.db, "post_cataract_follow_up", self.id) + " "
-        self.state = "menu"
-        return f"बुक हो गया: {say_slot(self.slot)}। {extra}{MORE_Q}"
+        self.state, self.name = "menu", None    # the next booking may be for someone else
+        return f"बुक हो गया: {say_slot(self.slot)}। {VISIT_NOTE} {extra}{MORE_Q}"
 
     def _right_person(self, text, u):
         if u.answer == "yes":
             self.state = "screen"
-            return SCREEN_Q
+            return self._about(SCREEN_Q)
         if u.answer == "no":
             return self._end("wrong_person", f"माफ़ कीजिए, हम बाद में कॉल करेंगे। {BYE}")
         return None
@@ -432,7 +531,9 @@ class Call:
                 said = playbooks.get(self.db, topic, self.id) + " "
             except playbooks.NotApproved:
                 pass
-        who = self.patient or self.booking_for
+        who = self._person()
+        if self.third:
+            summary = f"(Someone is calling for the patient) {summary}"
         self._log_tool("handover")
         live = self.tools.handover(self.id, self.phone, reason,
                                    f"{who['name']}: {summary}" if who else summary, urgency)

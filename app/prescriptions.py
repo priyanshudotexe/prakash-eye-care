@@ -81,7 +81,17 @@ def explain(prescription: dict) -> str:
         raise ValueError("prescription is not approved")
     lines = [f"आपके पर्चे में {len(items)} दवा लिखी है।" if len(items) == 1
              else f"आपके पर्चे में {len(items)} दवाइयाँ लिखी हैं।"]
-    for item in items:
-        lines.append(f"{item['medicine']}: {EYES[item['eye']]}, {item['drops']} बूँद, "
-                     f"दिन में {item['times_per_day']} बार, {item['days']} दिन तक।")
-    return " ".join(lines)
+    return " ".join(lines + [_line(item) for item in items])
+
+
+def _line(item: dict) -> str:
+    return (f"{item['medicine']}: {EYES[item['eye']]}, {item['drops']} बूँद, "
+            f"दिन में {item['times_per_day']} बार, {item['days']} दिन तक।")
+
+
+def explain_each(prescription: dict) -> list[str]:
+    """One sentence per medicine, for a caller who did not follow the whole list."""
+    explain(prescription)       # refuses anything staff have not approved
+    items = json.loads(prescription["items"])
+    order = ["पहली दवा", "दूसरी दवा", "तीसरी दवा", "चौथी दवा"]
+    return [f"{order[n] if n < len(order) else 'अगली दवा'}, {_line(item)}" for n, item in enumerate(items)]

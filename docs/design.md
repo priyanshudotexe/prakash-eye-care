@@ -32,6 +32,18 @@ spoken, so a wrong answer can misroute a call but cannot invent advice.
 - A bare "yes" or "no" skips Gemini. The free plan allows 15 requests a minute.
 - `python -m tests.check_gemini` tries real sentences. It needs a key and uses a little quota.
 
+## Calls for someone else
+
+- "Meri maa ke liye" makes the agent ask about the patient's eye, name and village, not the caller's.
+- If the number belongs to a patient, the verified caller is asked whether the call is about them.
+  If not, nothing from that record is used: surgery approval belongs to one patient only.
+- After every booking the caller is told a visit can take up to 3 hours (`VISIT_HOURS`).
+
+## Medicines that were not understood
+
+After reading the prescription the agent asks if it was clear. If not, it reads one medicine at a
+time, twice if needed, and then hands over. It only repeats what staff approved.
+
 ## What is mocked
 
 | Real service | Demo stand-in | Where to swap |

@@ -37,6 +37,7 @@ class Understanding(BaseModel):
     minute: int | None = Field(None, ge=0, le=59)
     any_time: bool = Field(False, description="Caller accepts any time or wants the earliest")
     symptom: Literal["symptom", "red_flag"] | None = None
+    for_whom: Literal["self", "other"] | None = None
 
 
 INSTRUCTION = """You label one sentence from a caller to an Indian cataract hospital. Callers are
@@ -49,8 +50,9 @@ intent: what the caller wants. Use "unknown" if they only answer the question or
 - opd: see the doctor, get an appointment or a "number", have the eyes checked, or ask if the doctor is in
 - surgery: book a cataract operation
 - follow_up: ask when their next check-up is
-- prescription: have their prescription explained
-- medicine_question: ask whether to stop, change, miss or add a medicine, or about side effects
+- prescription: have their prescription or medicines explained
+- medicine_question: ask whether to stop, change, miss or add a medicine, or about side effects.
+  Which eye, how many drops, how often or how long is "prescription", not this
 - person: speak to a human
 - stop_calls: stop the hospital from calling them
 - repeat: hear the last thing again
@@ -63,7 +65,9 @@ morning, so "3 baje" is 15 and "saadhe das" is 10:30. A length of time is not a 
 any_time: true only if any time suits them or they want the earliest.
 symptom: "red_flag" for sudden or severe trouble, loss of sight, injury, a chemical in the eye, or
 flashes and floaters. "symptom" for any other eye problem they have now, including gradual blurring
-or trouble seeing far or near. null if they say they have no problem or mention none."""
+or trouble seeing far or near. null if they say they have no problem or mention none.
+for_whom: "other" if this is for someone else, such as a mother, husband or neighbour. "self" only
+if they say it is for themselves. Otherwise null."""
 
 ASKED = {
     "opening": "How can I help you today?",
@@ -74,6 +78,8 @@ ASKED = {
     "offer_booking": "Shall I look for an appointment?",
     "choose": "What day or time would you like to come?",
     "confirm": "I read the booking back. Is it correct?",
+    "medicines": "I read out your medicines. Did you understand them?",
+    "whose": "Is this about the patient registered on this phone number?",
     "right_person": "Am I speaking to the patient?",
 }
 # Answers here are a name, village or birth year. They are matched by code, so Gemini never sees them.
@@ -105,6 +111,36 @@ OCLOCK = wordset("baje bajkar baj बजे बजकर बज se से")     
 HALF, QUARTER_PAST, QUARTER_TO = wordset("saadhe sadhe साढे"), wordset("sava सवा"), wordset("paune पौने")
 FIXED = {w: t for names, t in (("dedh डेढ", (1, 30)), ("dhai ढाई", (2, 30))) for w in wordset(names)}
 MEDICINE = wordset("dawa dava dawai davai dawaiyan drop drops medicine दवा दवाई दवाइयां ड्रॉप")
+
+KIN = wordset("""maa ma mata mataji mummy mammi amma pita pitaji papa babuji baba patni biwi wife gharwali
+    pati husband beta bete beti bhai behan bahan dadi dada nani nana saas sasur bahu chacha chachi mama mami
+    bachcha bachche bacha bache bachchi dost padosi padosan
+    माँ मां माता माताजी मम्मी अम्मा पिता पिताजी पापा बाबूजी बाबा पत्नी बीवी घरवाली पति बेटा बेटे बेटी भाई बहन
+    दादी दादा नानी नाना सास ससुर बहू चाचा चाची मामा मामी बच्चा बच्चे बच्ची दोस्त पड़ोसी पड़ोसन""")
+OF = wordset("ka ki ke ko ji का की के को जी")
+MY = wordset("mera meri mere apna apni apne hamara hamari hamare मेरा मेरी मेरे अपना अपनी अपने हमारा हमारी हमारे")
+
+
+def relatives(ws) -> set[int]:
+    """Where the words name a relative, as in "meri maa" or "maa ke liye".
+
+    A relative's word alone does not count: "bhai, number laga do" is just a way of speaking,
+    and "Mata Prasad" is a name.
+    """
+    found = set()
+    for i, w in enumerate(ws):
+        if w in KIN:
+            mine, of = i > 0 and ws[i - 1] in MY, i + 1 < len(ws) and ws[i + 1] in OF
+            if mine or of:
+                found |= {i} | ({i - 1} if mine else set()) | ({i + 1} if of else set())
+    return found
+
+
+def _for_whom(ws, joined):
+    says = lambda *phrases: any(f" {normalise(p)} " in joined for p in phrases)
+    if relatives(ws) or says("kisi aur ke", "किसी और के", "dusre ke liye", "दूसरे के लिए"):
+        return "other"
+    return "self" if says("mere liye", "apne liye", "मेरे लिए", "अपने लिए") else None
 
 
 def _date(ws, today: date) -> date | None:
@@ -181,7 +217,7 @@ def _intent(ws) -> Intent:
         return "prescription"
     if found & SURGERY:
         return "surgery"
-    if has("""appointment apointment अपॉइंटमेंट number नंबर dikhana दिखाना booking book बुक milna मिलना
+    if has("""appointment apointment अपॉइंटमेंट number नंबर dikhana dikhani dikhane dikhwana दिखाना दिखानी दिखाने दिखवाना booking book बुक milna मिलना
             doctor डॉक्टर opd ओपीडी checkup check चेकअप jaanch janch जांच"""):
         return "opd"
     if has("dhanyavad dhanyawad shukriya bye alvida thanks धन्यवाद शुक्रिया अलविदा bas बस"):
@@ -195,6 +231,9 @@ def _answer(text, ws, asked):
         return "yes"    # "theek nahi hai": there is a problem
     if asked == "screen" and set(ws) & fine and not set(ws) & yes:
         return "no"     # "nahi, sab theek hai": no eye problem
+    got_it = wordset("samajh samjha samjhe samjhi samaj समझ समझा समझे समझी")
+    if asked == "medicines" and set(ws) & got_it:
+        return "no" if set(ws) & NO else "yes"
     return yes_no(text)
 
 
@@ -208,7 +247,8 @@ def by_rules(text: str, today: date, asked: str = "") -> Understanding:
         f" {normalise(p)} " in joined for p in ("koi bhi", "kabhi bhi", "कोई भी", "कभी भी"))
     return Understanding(intent=_intent(ws), answer=_answer(text, ws, asked), part=part, any_time=any_time,
                          hour=clock and clock[0], minute=clock and clock[1],
-                         date=day.isoformat() if day else None, symptom=safety.screen(text))
+                         date=day.isoformat() if day else None, symptom=safety.screen(text),
+                         for_whom=_for_whom(ws, joined))
 
 
 class MockGemini(BaseLlm):
@@ -262,6 +302,7 @@ class Understander:
             return rules
         if {found.answer, rules.answer} == {"yes", "no"}:
             found.answer = None         # they disagree, so ask again rather than guess
+        found.for_whom = rules.for_whom or found.for_whom
         return found
 
     async def _first_answer(self, *ask) -> Understanding:
