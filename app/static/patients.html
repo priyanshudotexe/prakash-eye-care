@@ -1,0 +1,28 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Patients - Prakash Eye Care</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/static/style.css">
+<header><strong>Prakash Eye Care</strong><a href="/">Call</a><a href="/staff">Staff</a><a href="/patients" aria-current="page">Patients</a><a href="/results">Results</a></header>
+<main class="records"><section><h1>Patients</h1>
+<div class="row"><input id="search" type="search" placeholder="Name, phone or village" aria-label="Find a patient"><button id="add" class="main">Add a patient</button></div>
+<div id="list" style="margin-top:12px"></div></section>
+<div class="column"><p id="problem" role="alert"></p><p id="saved" role="status" class="soft"></p>
+<section id="card" hidden><h2 id="title"></h2><form id="form"><div class="fields">
+<label>Full name <input name="name" required maxlength="100"></label>
+<label>Phone, 10 digits <input name="phone" required inputmode="numeric" pattern="[0-9]{10}" maxlength="10"></label>
+<label>Village <input name="village" required maxlength="100"></label>
+<label>Village in Hindi <input name="village_hi" lang="hi" required maxlength="100" placeholder="रातू"></label>
+<label>Year of birth <input name="birth_year" type="number" required></label>
+<label>Last glaucoma check <input name="last_glaucoma_check" type="date"></label></div>
+<p class="soft" style="margin-top:8px">The agent uses the phone number with the village or year of birth to check who is calling.</p>
+<div class="checks"><label><input type="checkbox" name="consent"> Agreed to receive calls <span id="consented" class="soft"></span></label>
+<label><input type="checkbox" name="do_not_call"> Asked not to be called</label>
+<label><input type="checkbox" name="glaucoma_listed"> On the glaucoma list</label></div>
+<button class="main">Save</button></form></section>
+<div id="more" hidden class="column"><section><h2>Next check-up</h2><p id="due"></p>
+<form id="next" class="row"><label>Date <input type="date" name="due_date" required></label><button>Set date</button><button type="button" id="clear">No check-up needed</button></form>
+<div class="checks"><label><input type="checkbox" id="advised"> Doctor has advised cataract surgery <span id="doctoronly" class="soft"></span></label></div></section>
+<section><h2>Visits</h2><form id="visit" class="row"><label>Date <input type="date" name="date" required></label>
+<label>Type <select name="type"><option value="OPD">OPD</option><option value="surgery">Surgery</option></select></label>
+<label>Procedure <input name="procedure" maxlength="200" placeholder="cataract, right eye"></label>
+<label><input type="checkbox" name="glaucoma"> Glaucoma was checked</label><button>Add visit</button></form><div id="visits"></div></section>
+<section><h2>Bookings</h2><div id="bookings"></div></section></div></div>
+</main><script type="module" src="/static/patients.js"></script></html>

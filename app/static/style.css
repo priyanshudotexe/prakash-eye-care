@@ -25,8 +25,15 @@ code { background:var(--paper); padding:2px 6px; border-radius:4px; font-size:13
 .system { align-self:center; color:var(--soft); font-size:14px }
 #say { flex:1 } .chips button { padding:5px 11px; font-size:14px }
 .item { padding:12px 0; border-top:1px solid var(--line); overflow-wrap:anywhere } .item:first-child { border-top:0 }
+.waiting { background:#fff7e0; border-radius:8px; padding:10px 12px; margin:8px 0 } textarea.short { min-height:70px; margin:8px 0 }
+.fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:12px } .fields label { display:grid; gap:4px }
+.checks { display:flex; flex-wrap:wrap; gap:8px 20px; margin:12px 0 } button.name { display:block; width:100%; text-align:left; margin-bottom:6px }
+button[aria-pressed="true"] { border-color:var(--main); background:var(--main-soft) }
 .urgent { background:var(--urgent-soft); border-radius:8px; padding:12px; border-top:0; margin-bottom:8px }
 .urgent b { color:var(--urgent) } .tag { font-size:13px; padding:2px 8px; border-radius:6px; background:var(--main-soft) }
 .drug { display:grid; grid-template-columns:3fr 1fr 1fr 1fr 1fr; gap:8px; margin:8px 0 } .drug label { display:grid; gap:2px }
 #problem { color:var(--urgent) } #problem:empty { display:none } summary { cursor:pointer }
 @media (max-width:820px) { .call,.half { grid-template-columns:minmax(0,1fr) } main { padding:14px } .drug { grid-template-columns:1fr 1fr } header .note { margin-left:0 } }
+.records { grid-template-columns:minmax(0,1fr) minmax(0,2fr); align-items:start } .column { display:grid; gap:20px; min-width:0 } .column > p { margin:0 } .column > p:empty { display:none }
+#search { flex:1 } header .me { color:var(--soft); font-size:14px } header button { padding:4px 10px; font-size:14px }
+@media (max-width:820px) { .records { grid-template-columns:minmax(0,1fr) } }

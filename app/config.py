@@ -11,6 +11,7 @@ VISIT_HOURS = 3         # callers are told a visit can take up to this long
 GLAUCOMA_AGE = 60
 GLAUCOMA_LISTED_DAYS = 90
 GLAUCOMA_AGE_DAYS = 365
+FOLLOW_UP_MARGIN_DAYS = 7    # a visit this many days early still counts as the check-up
 CALL_HOURS = (10, 18)
 MAX_ATTEMPTS = 3
 

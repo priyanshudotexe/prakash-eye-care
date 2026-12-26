@@ -49,7 +49,7 @@ def test_sign_in_and_out(client):
     assert sign_in(client, "nobody").status_code == 401
     answer = sign_in(client, " ASHA ")
     assert "HttpOnly" in answer.headers["set-cookie"] and "samesite=strict" in answer.headers["set-cookie"].lower()
-    assert client.get("/api/me").json() == {"name": "Asha Devi", "role": "staff"}
+    assert client.get("/api/me").json() == {"name": "Asha Devi", "role": "staff", "demo": True}
     old = client.cookies["session"]
     client.post("/api/logout")
     client.cookies.set("session", old)

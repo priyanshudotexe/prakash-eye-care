@@ -3,7 +3,18 @@ import json
 import sqlite3
 from contextlib import contextmanager
 
-SCHEMA = """
+# event_id is text because Google's event ids are.
+APPOINTMENTS = """
+CREATE TABLE IF NOT EXISTS appointments (
+  id INTEGER PRIMARY KEY, patient_id INTEGER REFERENCES patients(id),
+  name TEXT NOT NULL, phone TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('OPD','Cataract')),
+  start TEXT NOT NULL, event_id TEXT NOT NULL,
+  booked_by TEXT NOT NULL DEFAULT 'agent', status TEXT NOT NULL DEFAULT 'booked',
+  created_at TEXT NOT NULL, cancelled_by TEXT
+);
+"""
+SCHEMA = APPOINTMENTS + """
 CREATE TABLE IF NOT EXISTS patients (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL,
   village TEXT NOT NULL, village_hi TEXT NOT NULL, birth_year INTEGER NOT NULL,
@@ -25,14 +36,6 @@ CREATE TABLE IF NOT EXISTS calendar_events (
   id INTEGER PRIMARY KEY, summary TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('block','booking','away'))
 );
-CREATE TABLE IF NOT EXISTS appointments (
-  id INTEGER PRIMARY KEY, patient_id INTEGER REFERENCES patients(id),
-  name TEXT NOT NULL, phone TEXT NOT NULL,
-  type TEXT NOT NULL CHECK (type IN ('OPD','Cataract')),
-  start TEXT NOT NULL, event_id INTEGER NOT NULL REFERENCES calendar_events(id),
-  booked_by TEXT NOT NULL DEFAULT 'agent', status TEXT NOT NULL DEFAULT 'booked',
-  created_at TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS prescriptions (
   id INTEGER PRIMARY KEY, patient_id INTEGER NOT NULL REFERENCES patients(id),
   raw_text TEXT NOT NULL, items TEXT NOT NULL,
@@ -41,7 +44,7 @@ CREATE TABLE IF NOT EXISTS prescriptions (
 );
 CREATE TABLE IF NOT EXISTS playbooks (
   id INTEGER PRIMARY KEY, topic TEXT NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL,
-  approved_by TEXT, approved_on TEXT, UNIQUE (topic, version)
+  approved_by TEXT, approved_on TEXT, written_by TEXT, UNIQUE (topic, version)
 );
 CREATE TABLE IF NOT EXISTS call_log (
   id TEXT PRIMARY KEY, direction TEXT NOT NULL, phone TEXT NOT NULL, patient_id INTEGER,
@@ -78,9 +81,23 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
+        self._upgrade()
         for key in ("agent_on", "operator_free", "any_hour"):
             self.run("INSERT OR IGNORE INTO settings VALUES (?, ?)", key,
                      "0" if key == "any_hour" else "1")
+
+    def _upgrade(self):
+        """Files from the first version tied each booking to a demo calendar row."""
+        if not any(c["name"] == "written_by" for c in self.all("PRAGMA table_info(playbooks)")):
+            self.run("ALTER TABLE playbooks ADD COLUMN written_by TEXT")
+        if any(c["name"] == "cancelled_by" for c in self.all("PRAGMA table_info(appointments)")):
+            return
+        old = "id,patient_id,name,phone,type,start,event_id,booked_by,status,created_at"
+        with self.transaction():
+            self.run("ALTER TABLE appointments RENAME TO appointments_v1")
+            self.run(APPOINTMENTS)
+            self.run(f"INSERT INTO appointments ({old}) SELECT {old} FROM appointments_v1")
+            self.run("DROP TABLE appointments_v1")
 
     def run(self, sql, *args) -> int:
         return self.conn.execute(sql, args).lastrowid

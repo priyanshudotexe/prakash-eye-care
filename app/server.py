@@ -4,7 +4,7 @@ import json
 import os
 import re
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -14,11 +14,12 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, prescriptions, scheduler, voice
+from . import auth, playbooks, prescriptions, scheduler, voice
 from .calendar import MockGoogleCalendar
 from .config import POST_SURGERY_DAYS, now_ist
 from .conversation import Call
 from .db import Database
+from .records import NotFound, Records, Refused
 from .seed import seed
 from .tools import Tools
 from .understanding import Understander, gemini_ready
@@ -56,6 +57,33 @@ class Item(BaseModel):
     days: int | None = None
 
 
+class Patient(BaseModel):
+    name: str = Field(min_length=1, max_length=100, pattern=r"\S")
+    phone: str = Field(pattern=r"^[0-9]{10}$")
+    village: str = Field(min_length=1, max_length=100, pattern=r"\S")
+    village_hi: str = Field(min_length=1, max_length=100, pattern=r"\S")
+    birth_year: int
+    consent: bool = False
+    do_not_call: bool = False
+    glaucoma_listed: bool = False
+    last_glaucoma_check: date | None = None
+
+
+class Visit(BaseModel):
+    date: date
+    type: Literal["OPD", "surgery"]
+    procedure: str | None = Field(None, max_length=200)
+    glaucoma: bool = False
+
+
+class NextCheck(BaseModel):
+    due_date: date | None
+
+
+class Wording(BaseModel):
+    text: str = Field(max_length=1000)
+
+
 class Approval(BaseModel):
     items: list[Item]
 
@@ -64,14 +92,15 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
                login=True) -> FastAPI:
     """speech replaces Sarvam in tests. login=False is only for tests with made-up patients."""
     db = Database(db_path or os.environ.get("DB_PATH", "demo.db"))
+    demo = os.environ.get("DEMO_DATA", "").strip() != "0"
     fresh = not db.one("SELECT 1 FROM patients")
-    seed(db, clock())
-    if fresh:
+    seed(db, clock(), demo)
+    if fresh and demo:
         db.set_flag("any_hour", True)   # so the demo works in the evening
     db.run("UPDATE outbound_calls SET status='retry' WHERE status='calling'")
     db.run("UPDATE call_log SET outcome='dropped' WHERE outcome='in_progress'")
     tools, understand = Tools(db, MockGoogleCalendar(db), clock), Understander()
-    accounts = auth.Accounts(db, clock)
+    accounts, records = auth.Accounts(db, clock), Records(tools)
     calls: dict[str, Call] = {}
     locks: dict[str, asyncio.Lock] = {}
 
@@ -87,6 +116,18 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
         task.cancel()
 
     app = FastAPI(title="Prakash Eye Care", lifespan=lifespan)
+
+    @app.exception_handler(Refused)
+    async def refused(_, error):
+        return JSONResponse({"detail": str(error)}, 422)
+
+    @app.exception_handler(NotFound)
+    async def missing(_, error):
+        return JSONResponse({"detail": str(error)}, 404)
+
+    def doctor_only(request: Request):
+        if request.state.user["role"] != "doctor":
+            raise HTTPException(403, "Only a doctor can do this.")
 
     def signed_in(connection):
         return accounts.who(connection.cookies.get(auth.COOKIE)) if login else auth.DEMO_USER
@@ -166,7 +207,7 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
 
     @app.get("/api/me")
     async def me(request: Request):
-        return {k: request.state.user[k] for k in ("name", "role")}
+        return {k: request.state.user[k] for k in ("name", "role")} | {"demo": demo}
 
     # ---- calls
 
@@ -242,17 +283,34 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
             "switches": {k: db.flag(k) for k in ("agent_on", "operator_free", "any_hour")},
             "handovers": db.all("SELECT * FROM handovers WHERE resolved=0"
                                 " ORDER BY urgency='urgent' DESC, id DESC"),
-            "appointments": db.all("SELECT * FROM appointments WHERE start>=? ORDER BY start", now),
+            "appointments": db.all("SELECT * FROM appointments WHERE start>=? AND"
+                                   " status='booked' ORDER BY start", now),
             "outbound": db.all("SELECT o.*, p.name, p.phone FROM outbound_calls o JOIN patients p"
                                " ON p.id=o.patient_id ORDER BY o.id"),
             "prescriptions": scans, "calls": log, "sample": prescriptions.SAMPLE,
             "patients": await demo_patients(),
-            "playbooks": db.all("SELECT * FROM playbooks ORDER BY topic, version DESC"),
+            "playbooks": db.all("SELECT * FROM playbooks ORDER BY topic, version DESC"), "demo": demo,
         }
 
     @app.post("/api/switches/{key}")
     async def switch(key: Literal["agent_on", "operator_free", "any_hour"], body: Switch):
         db.set_flag(key, body.on)
+        return {"ok": True}
+
+    @app.post("/api/wording/{topic}")
+    async def draft(topic: str, body: Wording, request: Request):
+        playbooks.draft(db, topic, body.text, request.state.user["name"])
+        return {"ok": True}
+
+    @app.post("/api/wording/{topic}/approve")
+    async def approve_wording(topic: str, body: Wording, request: Request):
+        doctor_only(request)
+        playbooks.approve(db, topic, body.text, request.state.user["name"], clock().date().isoformat())
+        return {"ok": True}
+
+    @app.post("/api/wording/{topic}/discard")
+    async def discard_wording(topic: str):
+        playbooks.discard(db, topic)
         return {"ok": True}
 
     @app.post("/api/handovers/{handover_id}/resolve")
@@ -266,8 +324,49 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
                 "glaucoma": scheduler.queue_glaucoma_checks(db, clock())}
 
     @app.post("/api/patients/{patient_id}/advise-surgery")
-    async def advise(patient_id: int, body: Switch):
+    async def advise(patient_id: int, body: Switch, request: Request):
+        doctor_only(request)
         db.run("UPDATE patients SET surgery_advised=? WHERE id=?", int(body.on), patient_id)
+        return {"ok": True}
+
+    @app.get("/api/patients")
+    async def patients(search: str = ""):
+        return records.list(search)
+
+    @app.get("/api/patients/{patient_id}")
+    async def patient(patient_id: int):
+        return records.get(patient_id)
+
+    def values(body: Patient) -> dict:
+        found = {k: v.strip() if isinstance(v, str) else v for k, v in body.model_dump(mode="json").items()}
+        return {k: int(v) if isinstance(v, bool) else v for k, v in found.items()}
+
+    @app.post("/api/patients")
+    async def add_patient(body: Patient):
+        return {"id": records.save(values(body))}
+
+    @app.post("/api/patients/{patient_id}")
+    async def change_patient(patient_id: int, body: Patient):
+        return {"id": records.save(values(body), patient_id)}
+
+    @app.post("/api/patients/{patient_id}/visits")
+    async def add_visit(patient_id: int, body: Visit):
+        records.add_visit(patient_id, body.date, body.type, body.procedure, body.glaucoma)
+        return {"ok": True}
+
+    @app.post("/api/patients/{patient_id}/visits/{visit_id}/remove")
+    async def remove_visit(patient_id: int, visit_id: int):
+        records.remove_visit(patient_id, visit_id)
+        return {"ok": True}
+
+    @app.post("/api/patients/{patient_id}/next-check")
+    async def next_check(patient_id: int, body: NextCheck):
+        records.set_next_check(patient_id, body.due_date)
+        return {"ok": True}
+
+    @app.post("/api/appointments/{appointment_id}/cancel")
+    async def cancel(appointment_id: int, request: Request):
+        records.cancel(appointment_id, request.state.user["name"])
         return {"ok": True}
 
     @app.post("/api/prescriptions")
@@ -298,6 +397,10 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
     @app.get("/staff")
     async def staff_page():
         return FileResponse(STATIC / "staff.html")
+
+    @app.get("/patients")
+    async def patients_page():
+        return FileResponse(STATIC / "patients.html")
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app
