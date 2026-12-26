@@ -1,7 +1,7 @@
 """Doctor's calendar. The mock keeps Google-style events in the database.
 
 "OPD" and "Cataract" blocks say when the doctor works; bookings and "away" events
-take time out of them. A real Google Calendar client needs the same three methods.
+take time out of them. google_calendar.py has the same three methods for the real one.
 """
 from datetime import datetime, timedelta
 from typing import Protocol
@@ -18,8 +18,25 @@ class SlotTaken(Exception):
 
 class Calendar(Protocol):
     def free_slots(self, kind: str, after: datetime, before: datetime) -> list[datetime]: ...
-    def add_booking(self, kind: str, start: datetime, title: str) -> int: ...
-    def remove_booking(self, event_id: int) -> None: ...
+    def add_booking(self, kind: str, start: datetime, title: str) -> str | int: ...
+    def remove_booking(self, event_id: str) -> None: ...
+
+
+def slots_in(events: list[dict], kind: str, after: datetime, before: datetime) -> list[datetime]:
+    """Free start times inside the doctor's blocks. Each event has summary, start, end and kind."""
+    busy = [e for e in events if e["kind"] != "block"]
+    length = timedelta(minutes=MINUTES[kind])
+    slots = set()
+    for block in events:
+        if block["kind"] != "block" or block["summary"] != kind:
+            continue
+        start = block["start"]
+        while start + length <= block["end"]:
+            clash = any(start < b["end"] and b["start"] < start + length for b in busy)
+            if after <= start < before and not clash:
+                slots.add(start)
+            start += length
+    return sorted(slots)
 
 
 class MockGoogleCalendar:
@@ -37,19 +54,7 @@ class MockGoogleCalendar:
         for r in rows:
             r["start"] = datetime.fromisoformat(r["start"])
             r["end"] = datetime.fromisoformat(r["end"])
-        busy = [r for r in rows if r["kind"] != "block"]
-        length = timedelta(minutes=MINUTES[kind])
-        slots = set()
-        for block in rows:
-            if block["kind"] != "block" or block["summary"] != kind:
-                continue
-            start = block["start"]
-            while start + length <= block["end"]:
-                clash = any(start < b["end"] and b["start"] < start + length for b in busy)
-                if after <= start < before and not clash:
-                    slots.add(start)
-                start += length
-        return sorted(slots)
+        return slots_in(rows, kind, after, before)
 
     def add_booking(self, kind, start, title):
         """Call inside a transaction so the check and the write cannot be split."""

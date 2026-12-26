@@ -13,7 +13,8 @@ NOW = datetime(2026, 12, 28, 9, 0, tzinfo=IST)  # a Monday
 
 @pytest.fixture(autouse=True)
 def no_real_services(monkeypatch):
-    for name in ("GEMINI_API_KEY", "AGENT_MODEL"):
+    for name in ("GEMINI_API_KEY", "AGENT_MODEL", "SCAN_WITH_GEMINI", "SCAN_MODEL", "DEMO_DATA",
+                 "GOOGLE_CALENDAR_ID", "GOOGLE_SERVICE_ACCOUNT_FILE"):
         monkeypatch.delenv(name, raising=False)
 
 

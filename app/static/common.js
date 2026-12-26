@@ -5,7 +5,7 @@ export function el(tag, props = {}, ...children) {
   return node;
 }
 export async function api(path, body) {
-  const options = body === undefined ? {} : {
+  const options = body === undefined ? {} : body instanceof FormData ? { method: "POST", body } : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
   const response = await fetch("/api/" + path, options);
   const data = await response.json().catch(() => ({}));

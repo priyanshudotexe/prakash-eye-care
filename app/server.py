@@ -8,14 +8,15 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, playbooks, prescriptions, scheduler, voice
+from . import auth, google_calendar, playbooks, prescriptions, results, scanner, scheduler, voice
 from .calendar import MockGoogleCalendar
+from .google_calendar import CalendarDown
 from .config import POST_SURGERY_DAYS, now_ist
 from .conversation import Call
 from .db import Database
@@ -99,7 +100,8 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
         db.set_flag("any_hour", True)   # so the demo works in the evening
     db.run("UPDATE outbound_calls SET status='retry' WHERE status='calling'")
     db.run("UPDATE call_log SET outcome='dropped' WHERE outcome='in_progress'")
-    tools, understand = Tools(db, MockGoogleCalendar(db), clock), Understander()
+    google = google_calendar.from_settings(clock)
+    tools, understand = Tools(db, google or MockGoogleCalendar(db), clock), Understander()
     accounts, records = auth.Accounts(db, clock), Records(tools)
     calls: dict[str, Call] = {}
     locks: dict[str, asyncio.Lock] = {}
@@ -111,15 +113,22 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
 
     @asynccontextmanager
     async def lifespan(_):
-        task = asyncio.create_task(every_hour())
+        tasks = [asyncio.create_task(every_hour())]
+        if google:      # reads ahead, so that callers do not wait for Google
+            tasks.append(asyncio.create_task(google.keep_fresh()))
         yield
-        task.cancel()
+        for task in tasks:
+            task.cancel()
 
     app = FastAPI(title="Prakash Eye Care", lifespan=lifespan)
 
     @app.exception_handler(Refused)
     async def refused(_, error):
         return JSONResponse({"detail": str(error)}, 422)
+
+    @app.exception_handler(CalendarDown)
+    async def calendar_down(_, error):
+        return JSONResponse({"detail": "Google Calendar cannot be reached. Nothing was changed."}, 502)
 
     @app.exception_handler(NotFound)
     async def missing(_, error):
@@ -290,7 +299,12 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
             "prescriptions": scans, "calls": log, "sample": prescriptions.SAMPLE,
             "patients": await demo_patients(),
             "playbooks": db.all("SELECT * FROM playbooks ORDER BY topic, version DESC"), "demo": demo,
+            "calendar": "demo" if not google else google.problem or "google", "scanner": scanner.ready(),
         }
+
+    @app.get("/api/results")
+    async def measures(days: int | None = Query(None, ge=1, le=3650)):
+        return results.measure(db, clock() - timedelta(days=days) if days else None)
 
     @app.post("/api/switches/{key}")
     async def switch(key: Literal["agent_on", "operator_free", "any_hour"], body: Switch):
@@ -375,6 +389,16 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
             raise HTTPException(404, "No such patient.")
         return {"id": prescriptions.add_scan(db, body.patient_id, body.document, clock())}
 
+    @app.post("/api/prescriptions/photo")
+    async def scan_photo(patient_id: int = Form(), photo: UploadFile = File()):
+        """The photo is read once and not kept."""
+        if not scanner.ready():
+            raise HTTPException(409, "Reading photos is switched off. The README explains how to turn it on.")
+        if not db.one("SELECT 1 FROM patients WHERE id=?", patient_id):
+            raise HTTPException(404, "No such patient.")
+        text, items = await scanner.read(await photo.read(scanner.MAX_BYTES + 1))
+        return {"id": prescriptions.add_items(db, patient_id, text, items, clock())}
+
     @app.post("/api/prescriptions/{scan_id}/approve")
     async def approve(scan_id: int, body: Approval, request: Request):
         found = prescriptions.approve(db, scan_id, [i.model_dump() for i in body.items],
@@ -401,6 +425,10 @@ def create_app(db_path=None, clock=now_ist, speech=None, silence_secs=voice.SILE
     @app.get("/patients")
     async def patients_page():
         return FileResponse(STATIC / "patients.html")
+
+    @app.get("/results")
+    async def results_page():
+        return FileResponse(STATIC / "results.html")
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app

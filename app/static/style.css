@@ -37,3 +37,5 @@ button[aria-pressed="true"] { border-color:var(--main); background:var(--main-so
 .records { grid-template-columns:minmax(0,1fr) minmax(0,2fr); align-items:start } .column { display:grid; gap:20px; min-width:0 } .column > p { margin:0 } .column > p:empty { display:none }
 #search { flex:1 } header .me { color:var(--soft); font-size:14px } header button { padding:4px 10px; font-size:14px }
 @media (max-width:820px) { .records { grid-template-columns:minmax(0,1fr) } }
+.scan { white-space:pre-wrap; border-left:3px solid var(--line); padding-left:10px; margin:6px 0 } .bad { color:var(--urgent) }
+.tag.low { background:var(--urgent-soft); color:var(--urgent) }

@@ -14,7 +14,7 @@ def client():
 
 
 def test_pages_load(client):
-    for path in ("/", "/staff", "/patients", "/static/call.js", "/static/staff.js"):
+    for path in ("/", "/staff", "/patients", "/results", "/static/call.js", "/static/staff.js"):
         assert client.get(path).status_code == 200
 
 

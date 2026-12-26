@@ -2,13 +2,13 @@
 <title>Staff page - Prakash Eye Care demo</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/static/style.css">
 <header><strong>Prakash Eye Care</strong><a href="/">Call</a><a href="/staff" aria-current="page">Staff</a><a href="/patients">Patients</a><a href="/results">Results</a></header>
 <main><p id="problem" role="alert"></p>
-<section><div class="row" id="switches"></div></section>
+<section><div class="row" id="switches"></div><p id="calendar" class="soft" style="margin:8px 0 0"></p></section>
 <div class="half"><section><h2>Needs a person</h2><div id="handovers"></div></section>
 <section><h2>Upcoming appointments</h2><div id="appointments"></div></section></div>
 <section><div class="row"><h2>Calls to make</h2><button id="jobs">Check for patients due now</button><span id="found" class="soft"></span></div><div id="outbound"></div></section>
-<section><h2>Prescriptions</h2><p class="soft">The scanner is mocked: paste typed text instead. Check every value against the paper before approving.</p>
-<div class="row" style="margin-bottom:8px"><label>Patient <select id="patient"></select></label><button id="scan" class="main">Read prescription</button></div>
-<textarea id="document" aria-label="Prescription text"></textarea><div id="scans"></div></section>
+<section><h2>Prescriptions</h2><p class="soft">Check every value against the paper before approving. The agent reads out exactly what you approve.</p>
+<div class="row" style="margin-bottom:8px"><label>Patient <select id="patient"></select></label><span id="photos" class="row" hidden><label>Photo or PDF <input type="file" id="photo" accept="image/jpeg,image/png,application/pdf"></label><button id="read">Read photo</button><span class="soft">Sends the photo to Google. It is not kept here.</span></span></div>
+<details id="typed"><summary>Type it instead</summary><textarea id="document" aria-label="Prescription text"></textarea><button id="scan">Read this text</button></details><div id="scans"></div></section>
 <section><h2>Medical wording</h2><p class="soft">The agent says these sentences word for word. A new version is used only after a doctor approves it.</p><div id="wording"></div></section>
 <section><h2>Recent calls</h2><div id="calls"></div></section>
 </main><script type="module" src="/static/staff.js"></script></html>

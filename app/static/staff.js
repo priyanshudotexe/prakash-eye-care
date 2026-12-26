@@ -18,7 +18,7 @@ function scanCard(s) {
   });
   const values = () => rows.map(r => Object.fromEntries([...r.querySelectorAll("input,select")].map(f =>
     [f.name, f.type === "number" ? (f.value === "" ? null : Number(f.value)) : f.value || null])));
-  const card = item(line(`${s.name}: waiting for approval`), ...rows,
+  const card = item(line(`${s.name}: waiting for approval`), el("div", { className: "scan soft", textContent: s.raw_text }), ...rows,
     rows.length ? null : line("No numbered medicine lines were found.", "soft"),
     el("div", { className: "row" }, rows.length ? act_button("Approve", () => api(`prescriptions/${s.id}/approve`, { items: values() }), true) : null,
       act_button("Reject", () => api(`prescriptions/${s.id}/reject`, {}))));
@@ -52,6 +52,8 @@ async function load() {
   const names = { agent_on: "Agent answers calls", operator_free: "Operator is free to take calls", any_hour: "Demo: allow calls at any hour" };
   $("switches").replaceChildren(...Object.entries(d.switches).map(([k, on]) =>
     el("label", {}, el("input", { type: "checkbox", checked: on, onchange: e => act(() => api(`switches/${k}`, { on: e.target.checked })) }), " " + names[k])));
+  $("calendar").textContent = d.calendar === "google" ? "Connected to the doctor's Google Calendar." : d.calendar === "demo" ? "Using the demo calendar, not Google." : `${d.calendar}. Callers who want a booking go to a person.`;
+  $("calendar").classList.toggle("bad", !["google", "demo"].includes(d.calendar));
   list("handovers", d.handovers.map(h => {
     const node = item(el("b", { textContent: `${h.urgency === "urgent" ? "Urgent: " : ""}${h.reason}` }), line(h.summary),
       line(`${h.phone}, ${when(h.created_at)}, ${h.live ? "call forwarded" : "call back needed"}`, "soft"), act_button("Done", () => api(`handovers/${h.id}/resolve`, {})));
@@ -66,7 +68,8 @@ async function load() {
     ["queued", "retry"].includes(o.status) ? el("a", { href: `/?dial=${o.id}`, textContent: "Make this call and play the patient" }) : null))), "No calls waiting.");
   if (!$("patient").options.length) {
     $("patient").append(...d.patients.map(p => el("option", { value: p.id, textContent: p.name })));
-    $("document").value = d.sample;
+    if (d.demo) $("document").value = d.sample;
+    $("photos").hidden = !d.scanner; $("typed").open = !d.scanner;
   }
   list("scans", d.prescriptions.map(scanCard), "No prescriptions yet.");
   if (!$("wording").contains(document.activeElement)) wording(d.playbooks);
@@ -74,6 +77,13 @@ async function load() {
     ...c.transcript.map(t => line(`${t.who === "agent" ? "Agent" : "Caller"}: ${t.text}`))))), "No calls yet.");
 }
 $("jobs").onclick = () => act(async () => { const r = await api("jobs/run", {}); $("found").textContent = `Added ${r.follow_ups} follow-up and ${r.glaucoma} glaucoma calls.`; });
+$("read").onclick = () => act(async () => {
+  const photo = $("photo").files[0];
+  if (!photo) throw new Error("Choose a photo first.");
+  const form = new FormData(); form.append("patient_id", $("patient").value); form.append("photo", photo);
+  $("read").disabled = true; $("read").textContent = "Reading…";
+  try { await api("prescriptions/photo", form); $("photo").value = ""; } finally { $("read").disabled = false; $("read").textContent = "Read photo"; }
+});
 $("scan").onclick = () => act(() => api("prescriptions", { patient_id: Number($("patient").value), document: $("document").value }));
 const me = await header();
 await act(async () => {});
